@@ -101,6 +101,10 @@
                 <i class="ph ph-chats-circle text-lg"></i> Ответы
                 <span id="inbox_unread_badge" class="hidden min-w-[1.25rem] h-5 px-1.5 inline-flex items-center justify-center rounded-full bg-rose-500 text-white text-[11px] font-bold leading-none">0</span>
             </button>
+            <button id="btn_consents" onclick="switchTab('consents')" class="hidden tab-btn px-5 py-2.5 rounded-lg font-medium text-sm text-slate-600 hover:text-slate-900 hover:bg-slate-200/50 transition-all duration-200 flex items-center gap-2">
+                <i class="ph ph-clipboard-text text-lg"></i> Согласия
+                <span id="consents_count_badge" class="hidden min-w-[1.25rem] h-5 px-1.5 inline-flex items-center justify-center rounded-full bg-emerald-600 text-white text-[11px] font-bold leading-none">0</span>
+            </button>
             <button id="btn_history" onclick="switchTab('history')" class="tab-btn px-5 py-2.5 rounded-lg font-medium text-sm text-slate-600 hover:text-slate-900 hover:bg-slate-200/50 transition-all duration-200 flex items-center gap-2">
                 <i class="ph ph-clock-counter-clockwise text-lg"></i> История
             </button>
@@ -220,6 +224,7 @@
                                 <option value="Уважаемые родители! Напоминаем, что завтра состоится родительское собрание. Явка обязательна.">Собрание</option>
                                 <option value="Внимание! В связи с погодными условиями занятия сегодня отменяются.">Отмена занятий</option>
                                 <option value="Уважаемые родители, просим срочно заполнить и передать классному руководителю форму согласия.">Документы</option>
+                                <option value="Уважаемые родители! Просим заполнить форму «Согласие родителей (законных представителей)» на период с 21 декабря по 17 января, нажав на кнопку ниже.">Согласие (21 дек – 17 янв)</option>
                             </select>
                         </label>
                         <textarea id="message" oninput="updatePostPreview()" class="w-full h-32 p-4 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder-slate-400 resize-y focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors leading-relaxed" placeholder="Введите текст, который получат родители..."></textarea>
@@ -230,6 +235,15 @@
                             <div class="text-sm">
                                 <span class="font-semibold text-slate-800 block">Запросить ответ от родителей</span>
                                 <span class="text-xs text-slate-500">Под рассылкой появится кнопка «💬 Ответить», чтобы группировать ответы родителей по этой рассылке во вкладке «Ответы».</span>
+                            </div>
+                        </label>
+
+                        <!-- Опция прикрепления формы согласия (только для администратора) -->
+                        <label id="attach_consent_wrap" class="hidden mt-3 flex items-start gap-3 p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 cursor-pointer select-none hover:bg-emerald-50 transition-colors">
+                            <input type="checkbox" id="attach_consent_form" onchange="handleConsentCheckboxChange()" class="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer">
+                            <div class="text-sm">
+                                <span class="font-semibold text-slate-800 block">Прикрепить форму «Согласие родителей» (с 21 декабря по 17 января)</span>
+                                <span class="text-xs text-slate-500">Под рассылкой появится кнопка «📋 Заполнить согласие». Все ответы сохранятся во вкладке «Согласия» с выгрузкой в Excel.</span>
                             </div>
                         </label>
                     </div>
@@ -292,6 +306,61 @@
                     <div class="text-center py-12 text-slate-400 font-medium text-sm">
                         <i class="ph ph-spinner-gap animate-spin text-3xl mb-2 block mx-auto"></i> Загрузка ответов...
                     </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- КОНТЕНТ: СОГЛАСИЯ РОДИТЕЛЕЙ (только для администратора) -->
+        <div id="tab_consents" class="hidden">
+            <div class="bg-white rounded-2xl shadow-sm ring-1 ring-slate-900/5 overflow-hidden">
+                <div class="p-4 md:p-5 border-b border-slate-100 bg-slate-50/60 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div>
+                        <h2 class="text-base font-semibold text-slate-900 flex flex-wrap items-center gap-2">
+                            <i class="ph-fill ph-clipboard-text text-emerald-600 text-lg"></i>
+                            <span>Согласие родителей (законных представителей)</span>
+                            <span class="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-xs font-semibold ring-1 ring-indigo-600/15">с 21 декабря по 17 января</span>
+                        </h2>
+                        <p id="consents_summary" class="text-xs font-medium text-slate-500 mt-1">Загрузка...</p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" onclick="loadConsents()" class="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold py-2 px-3 rounded-lg shadow-sm ring-1 ring-slate-200 transition-all">
+                            <i class="ph ph-arrows-clockwise text-sm"></i> Обновить
+                        </button>
+                        <a id="btn_export_consents" href="#" target="_blank" class="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold py-2 px-3.5 rounded-lg shadow-sm transition-all">
+                            <i class="ph ph-file-xls text-sm"></i> Экспорт в Excel
+                        </a>
+                    </div>
+                </div>
+
+                <div class="p-4 border-b border-slate-100 bg-white grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div class="relative md:col-span-2">
+                        <i class="ph ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                        <input type="text" id="consents_search" oninput="renderConsents()" placeholder="Поиск: ученик, родитель, телефон, ограничения, доверенные лица..." class="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors">
+                    </div>
+                    <select id="consents_class_filter" onchange="renderConsents()" class="w-full py-2 pl-3 pr-9 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary">
+                        <option value="all">Все классы</option>
+                    </select>
+                </div>
+
+                <div class="table-container">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th class="w-12">№</th>
+                                <th>Ученик / Класс</th>
+                                <th>Родитель / Телефон</th>
+                                <th>Ограничения</th>
+                                <th>Разрешено передавать</th>
+                                <th class="text-right">Отправлено</th>
+                                <th class="w-16 text-center">Удалить</th>
+                            </tr>
+                        </thead>
+                        <tbody id="consents_tbody">
+                            <tr><td colspan="7" class="text-center py-12 text-slate-400 font-medium text-sm">
+                                <i class="ph ph-spinner-gap animate-spin text-3xl mb-2 block mx-auto"></i> Загрузка согласий...
+                            </td></tr>
+                        </tbody>
+                    </table>
                 </div>
             </div>
         </div>
@@ -629,6 +698,7 @@
         let inboxData = { messages: [], unread_count: 0, total_incoming: 0, classes: [], broadcasts: [] };
         let inboxStatusFilter = 'all';
         let pendingInboxBroadcastFilter = null;
+        let consentsData = { items: [], total: 0, classes: [] };
         let activeReplyContext = null;
         let selectedPostImage = null; // { dataUrl, name, bytes }
         let selectedReplyFile = null; // { dataUrl, name, mime, bytes, isImage }
@@ -672,10 +742,14 @@
                 if (userRole === 'admin') {
                     document.getElementById('admin_bot_status_bar').classList.remove('hidden');
                     document.getElementById('btn_inbox').classList.remove('hidden');
+                    document.getElementById('btn_consents').classList.remove('hidden');
                     document.getElementById('request_reply_wrap').classList.remove('hidden');
+                    document.getElementById('attach_consent_wrap').classList.remove('hidden');
                     document.getElementById('post_image_section').classList.remove('hidden');
                     updateUnreadBadge(Number(data.unread_messages || 0));
+                    updateConsentsBadge(Number(data.consents_count || 0));
                     updateInboxExportLink();
+                    updateConsentsExportLink();
                 }
 
                 if (userRole === 'teacher') {
@@ -701,8 +775,8 @@
         }
 
         function switchTab(tabId) {
-            if (tabId === 'inbox' && userRole !== 'admin') return;
-            const tabs = userRole === 'admin' ? ['send', 'inbox', 'history', 'db'] : ['send', 'history', 'db'];
+            if ((tabId === 'inbox' || tabId === 'consents') && userRole !== 'admin') return;
+            const tabs = userRole === 'admin' ? ['send', 'inbox', 'consents', 'history', 'db'] : ['send', 'history', 'db'];
             const activeClass = "tab-btn px-5 py-2.5 rounded-lg font-semibold text-sm bg-white text-primary shadow-sm ring-1 ring-slate-900/5 transition-all duration-200 flex items-center gap-2";
             const inactiveClass = "tab-btn px-5 py-2.5 rounded-lg font-medium text-sm text-slate-600 hover:text-slate-900 hover:bg-slate-200/50 transition-all duration-200 flex items-center gap-2";
 
@@ -715,8 +789,168 @@
             document.getElementById(`btn_${tabId}`).className = activeClass;
 
             if (tabId === 'inbox') loadInbox();
+            if (tabId === 'consents') loadConsents();
             if (tabId === 'history') loadHistory();
             if (tabId === 'db') loadDb();
+        }
+
+        function updateConsentsBadge(count) {
+            const badge = document.getElementById('consents_count_badge');
+            if (!badge) return;
+            const n = Number(count || 0);
+            if (n > 0) {
+                badge.textContent = String(n);
+                badge.classList.remove('hidden');
+            } else {
+                badge.classList.add('hidden');
+            }
+        }
+
+        function updateConsentsExportLink() {
+            const link = document.getElementById('btn_export_consents');
+            if (!link || !exportToken) return;
+            const params = new URLSearchParams({ token: exportToken, scope: 'consents' });
+            const classVal = document.getElementById('consents_class_filter')?.value || 'all';
+            const searchVal = (document.getElementById('consents_search')?.value || '').trim();
+            if (classVal && classVal !== 'all') params.set('school_class', classVal);
+            if (searchVal) params.set('q', searchVal);
+            link.href = `/api/export?${params.toString()}`;
+        }
+
+        async function loadConsents() {
+            if (userRole !== 'admin') return;
+            const tbody = document.getElementById('consents_tbody');
+            tbody.innerHTML = '<tr><td colspan="7" class="text-center py-12 text-slate-400 font-medium text-sm"><i class="ph ph-spinner-gap animate-spin text-3xl mb-2 block mx-auto"></i> Загрузка согласий...</td></tr>';
+            try {
+                const res = await fetch('/api/history?view=consents', { headers: apiHeaders() });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'Ошибка загрузки');
+
+                consentsData = {
+                    items: data.items || [],
+                    total: Number(data.total || 0),
+                    classes: data.classes || []
+                };
+                updateConsentsBadge(consentsData.total);
+
+                const clsSelect = document.getElementById('consents_class_filter');
+                const prevCls = clsSelect.value || 'all';
+                clsSelect.innerHTML = '<option value="all">Все классы</option>';
+                consentsData.classes.forEach(cls => {
+                    clsSelect.appendChild(new Option(`Класс ${cls}`, cls));
+                });
+                if ([...clsSelect.options].some(o => o.value === prevCls)) {
+                    clsSelect.value = prevCls;
+                }
+
+                renderConsents();
+            } catch (err) {
+                console.error(err);
+                tbody.innerHTML = '<tr><td colspan="7" class="text-center py-12 text-rose-500 font-medium text-sm">Ошибка загрузки согласий</td></tr>';
+            }
+        }
+
+        function renderConsents() {
+            updateConsentsExportLink();
+            const tbody = document.getElementById('consents_tbody');
+            const summaryEl = document.getElementById('consents_summary');
+            const classVal = document.getElementById('consents_class_filter')?.value || 'all';
+            const query = (document.getElementById('consents_search')?.value || '').trim().toLowerCase();
+
+            const filtered = (consentsData.items || []).filter(item => {
+                if (classVal !== 'all' && item.school_class !== classVal) return false;
+                if (query) {
+                    const hay = `${item.child_full_name} ${item.school_class} ${item.parent_full_name} ${item.phone} ${item.restrictions} ${item.pickup_persons} ${item.telegram_id}`.toLowerCase();
+                    if (!hay.includes(query)) return false;
+                }
+                return true;
+            });
+
+            if (summaryEl) {
+                summaryEl.textContent = filtered.length === consentsData.total
+                    ? `Всего заполнено анкет: ${consentsData.total}`
+                    : `Показано ${filtered.length} из ${consentsData.total} анкет`;
+            }
+
+            tbody.innerHTML = '';
+            if (filtered.length === 0) {
+                const hint = consentsData.total === 0
+                    ? 'Пока нет заполненных согласий. Отправьте рассылку с галочкой «Прикрепить форму „Согласие родителей“» во вкладке «Рассылка».'
+                    : 'По заданным фильтрам ничего не найдено.';
+                tbody.innerHTML = `<tr><td colspan="7" class="text-center py-12 text-slate-400 font-medium text-sm">${hint}</td></tr>`;
+                return;
+            }
+
+            filtered.forEach((item, idx) => {
+                const tr = document.createElement('tr');
+                const restrictionsTrim = String(item.restrictions || '').trim();
+                const hasRealRestrictions = restrictionsTrim.length > 0 && !/^(нет|нету|отсутствуют|отсутствует|-|—|none|no)\.?$/i.test(restrictionsTrim);
+                const restrictionsHtml = hasRealRestrictions
+                    ? `<div class="text-xs text-amber-900 bg-amber-50 border border-amber-200/80 rounded-lg px-2.5 py-1.5 whitespace-pre-wrap break-words max-w-xs">${escapeHtml(restrictionsTrim)}</div>`
+                    : `<span class="text-xs text-slate-400">${restrictionsTrim ? escapeHtml(restrictionsTrim) : 'Не указаны'}</span>`;
+
+                const pickupTrim = String(item.pickup_persons || '').trim();
+                const pickupHtml = pickupTrim
+                    ? `<div class="text-xs text-slate-700 whitespace-pre-wrap break-words max-w-xs leading-relaxed">${escapeHtml(pickupTrim)}</div>`
+                    : `<span class="text-xs text-slate-400">Не указаны</span>`;
+
+                const updatedNote = item.is_updated
+                    ? `<span class="inline-block mt-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-semibold">Обновлено</span>`
+                    : '';
+
+                tr.innerHTML = `
+                    <td class="text-slate-400 font-medium text-xs">${idx + 1}</td>
+                    <td>
+                        <div class="font-semibold text-slate-900">${escapeHtml(item.child_full_name)}</div>
+                        <div class="mt-1 inline-flex items-center px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-xs font-semibold">Класс ${escapeHtml(item.school_class)}</div>
+                    </td>
+                    <td>
+                        <div class="font-medium text-slate-800">${escapeHtml(item.parent_full_name)}</div>
+                        <div class="text-xs text-slate-500 mt-0.5 font-mono">${escapeHtml(item.phone)}</div>
+                    </td>
+                    <td>${restrictionsHtml}</td>
+                    <td>${pickupHtml}</td>
+                    <td class="text-right text-xs text-slate-500 whitespace-nowrap">
+                        <div>${escapeHtml(item.updated_at_formatted).replace(' ', '<br>')}</div>
+                        ${updatedNote}
+                    </td>
+                    <td class="text-center">
+                        <button type="button" onclick="deleteConsent(${Number(item.id)})" title="Удалить запись" class="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors">
+                            <i class="ph ph-trash text-base"></i>
+                        </button>
+                    </td>
+                `;
+                tbody.appendChild(tr);
+            });
+        }
+
+        async function deleteConsent(id) {
+            const item = (consentsData.items || []).find(x => Number(x.id) === Number(id));
+            const childName = item?.child_full_name || `#${id}`;
+            const ok = await uiConfirm({
+                title: 'Удалить согласие?',
+                message: `Запись согласия по ученику «${childName}» будет удалена без возможности восстановления.`,
+                confirmText: 'Удалить',
+                danger: true
+            });
+            if (!ok) return;
+
+            try {
+                const res = await fetch('/api/history', {
+                    method: 'POST',
+                    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({ action: 'delete_consent', id })
+                });
+                const data = await res.json();
+                if (data.status === 'success') {
+                    updateConsentsBadge(Number(data.total || 0));
+                    await loadConsents();
+                } else {
+                    await uiAlert(data.message || 'Не удалось удалить запись', 'Ошибка');
+                }
+            } catch (err) {
+                await uiAlert('Ошибка сети при удалении', 'Ошибка');
+            }
         }
 
         function updateUnreadBadge(count) {
@@ -1638,6 +1872,15 @@
             updatePostPreview();
         }
 
+        function handleConsentCheckboxChange() {
+            const cb = document.getElementById('attach_consent_form');
+            const msgEl = document.getElementById('message');
+            if (cb?.checked && msgEl && !msgEl.value.trim()) {
+                msgEl.value = 'Уважаемые родители! Просим заполнить форму «Согласие родителей (законных представителей)» на период с 21 декабря по 17 января, нажав на кнопку ниже.';
+            }
+            updatePostPreview();
+        }
+
         function updatePostPreview() {
             const text = document.getElementById('message')?.value || '';
             const trimmed = text.trim();
@@ -1645,6 +1888,7 @@
             const captionEl = document.getElementById('post_preview_caption');
             const buttonsEl = document.getElementById('post_preview_buttons');
             const requestReply = Boolean(document.getElementById('request_reply')?.checked);
+            const attachConsent = Boolean(document.getElementById('attach_consent_form')?.checked);
 
             if (counterEl) {
                 if (selectedPostImage) {
@@ -1672,9 +1916,14 @@
                     captionEl.classList.add('hidden');
                 }
 
-                buttonsEl.innerHTML = requestReply
-                    ? `<div class="flex-1 bg-slate-700/80 text-white text-xs font-medium py-1.5 px-2 rounded-lg text-center">Ознакомлен ✅</div><div class="flex-1 bg-slate-700/80 text-white text-xs font-medium py-1.5 px-2 rounded-lg text-center">💬 Ответить</div>`
-                    : `<div class="flex-1 bg-slate-700/80 text-white text-xs font-medium py-1.5 px-2 rounded-lg text-center">Ознакомлен ✅</div>`;
+                const firstRow = requestReply
+                    ? `<div class="flex gap-1.5"><div class="flex-1 bg-slate-700/80 text-white text-xs font-medium py-1.5 px-2 rounded-lg text-center">Ознакомлен ✅</div><div class="flex-1 bg-slate-700/80 text-white text-xs font-medium py-1.5 px-2 rounded-lg text-center">💬 Ответить</div></div>`
+                    : `<div class="flex gap-1.5"><div class="flex-1 bg-slate-700/80 text-white text-xs font-medium py-1.5 px-2 rounded-lg text-center">Ознакомлен ✅</div></div>`;
+                const secondRow = attachConsent
+                    ? `<div class="bg-slate-700/80 text-white text-xs font-medium py-1.5 px-2 rounded-lg text-center">📋 Заполнить согласие</div>`
+                    : '';
+                buttonsEl.className = 'max-w-sm mt-1.5 space-y-1.5';
+                buttonsEl.innerHTML = firstRow + secondRow;
             }
         }
 
@@ -1750,6 +1999,9 @@
                     const repliesBadge = (userRole === 'admin' && (Number(item.replies_count || 0) > 0 || item.request_reply))
                         ? `<button type="button" onclick="openInboxForBroadcast(${Number(item.id)})" title="Посмотреть ответы родителей на эту рассылку" class="ml-1.5 inline-flex items-center gap-1 px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 ring-1 ring-indigo-600/20 rounded-full text-xs font-bold transition-colors"><i class="ph-fill ph-chat-circle-dots"></i> ${Number(item.replies_count || 0)}</button>`
                         : '';
+                    const consentBadge = (userRole === 'admin' && item.attach_consent_form)
+                        ? `<button type="button" onclick="switchTab('consents')" title="Перейти к собранным формам согласия" class="ml-1.5 inline-flex items-center gap-1 px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 ring-1 ring-emerald-600/20 rounded-full text-xs font-bold transition-colors"><i class="ph-fill ph-clipboard-text"></i> Форма</button>`
+                        : '';
 
                     let photoCellPrefix = '';
                     if (item.has_photo) {
@@ -1775,7 +2027,7 @@
                         <td class="text-center whitespace-nowrap">
                             <span class="inline-flex items-center justify-center min-w-[2rem] px-2 py-1 bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/20 rounded-full text-xs font-bold">
                                 ${safeAck}
-                            </span>${repliesBadge}
+                            </span>${repliesBadge}${consentBadge}
                         </td>
                         <td class="text-right text-slate-500 text-xs">${safeTime}</td>
                     `;
@@ -2238,10 +2490,13 @@
             if (text.length > 4096) return showStatus('Текст сообщения не должен превышать 4096 символов!', 'text-rose-500');
 
             const requestReply = userRole === 'admin' && Boolean(document.getElementById('request_reply')?.checked);
+            const attachConsentForm = userRole === 'admin' && Boolean(document.getElementById('attach_consent_form')?.checked);
             if (targetType === 'all') {
                 const ok = await uiConfirm({
                     title: 'Массовая рассылка',
-                    message: hasImage ? 'Отправить пост с изображением ВСЕМ родителям школы?' : 'Отправить оповещение ВСЕМ родителям школы?',
+                    message: attachConsentForm
+                        ? 'Отправить оповещение с формой согласия ВСЕМ родителям школы?'
+                        : (hasImage ? 'Отправить пост с изображением ВСЕМ родителям школы?' : 'Отправить оповещение ВСЕМ родителям школы?'),
                     confirmText: 'Отправить всем',
                     danger: false
                 });
@@ -2252,7 +2507,8 @@
                 target_type: targetType,
                 target_value: targetValue,
                 text: text,
-                request_reply: requestReply
+                request_reply: requestReply,
+                attach_consent_form: attachConsentForm
             };
             if (hasImage) {
                 payload.image_base64 = selectedPostImage.dataUrl;
@@ -2274,6 +2530,8 @@
                     document.getElementById('message').value = '';
                     const rrEl = document.getElementById('request_reply');
                     if (rrEl) rrEl.checked = false;
+                    const cfEl = document.getElementById('attach_consent_form');
+                    if (cfEl) cfEl.checked = false;
                     if (hasImage) clearPostImage();
                     else updatePostPreview();
                     setTimeout(() => switchTab('history'), 1500);

@@ -9,6 +9,7 @@ import {
     formatChildrenText,
     formatDateTime
 } from '../lib/messages.js';
+import { CONSENT_FORM_KEY, ensureConsentTables } from '../lib/consent.js';
 
 const sql = neon(process.env.DATABASE_URL);
 
@@ -143,6 +144,50 @@ function populateRepliesSheet(wsReplies, allMessages, profileMap, filters = {}) 
     }
 }
 
+function populateConsentsSheet(ws, rows, filters = {}) {
+    ws.columns = [
+        { header: '№', key: 'num', width: 8 },
+        { header: 'ФИО родителя', key: 'parent_full_name', width: 32 },
+        { header: 'Контактный телефон', key: 'phone', width: 20 },
+        { header: 'ФИО ученика', key: 'child_full_name', width: 32 },
+        { header: 'Класс', key: 'school_class', width: 10 },
+        { header: 'Ограничения (аллергия, физ. нагрузки и др.)', key: 'restrictions', width: 42 },
+        { header: 'Разрешено передавать (Ф.И.О., контакт)', key: 'pickup_persons', width: 42 },
+        { header: 'Telegram ID', key: 'telegram_id', width: 16 },
+        { header: 'Дата заполнения', key: 'created_at', width: 20 },
+        { header: 'Обновлено', key: 'updated_at', width: 20 }
+    ];
+    ws.getRow(1).font = { bold: true };
+
+    const filterClass = String(filters.school_class || 'all').trim();
+    const filterQuery = String(filters.q || '').trim().toLowerCase();
+
+    let rowNum = 0;
+    for (const r of rows) {
+        if (filterClass !== 'all' && String(r.school_class || '').trim() !== filterClass) {
+            continue;
+        }
+        if (filterQuery) {
+            const haystack = `${r.parent_full_name || ''} ${r.phone || ''} ${r.child_full_name || ''} ${r.school_class || ''} ${r.restrictions || ''} ${r.pickup_persons || ''} ${r.telegram_id || ''}`.toLowerCase();
+            if (!haystack.includes(filterQuery)) continue;
+        }
+
+        rowNum++;
+        ws.addRow({
+            num: rowNum,
+            parent_full_name: sanitizeExcelCell(r.parent_full_name),
+            phone: sanitizeExcelCell(r.phone),
+            child_full_name: sanitizeExcelCell(r.child_full_name),
+            school_class: sanitizeExcelCell(r.school_class),
+            restrictions: sanitizeExcelCell(r.restrictions || 'Нет'),
+            pickup_persons: sanitizeExcelCell(r.pickup_persons || 'Не указаны'),
+            telegram_id: String(r.telegram_id || ''),
+            created_at: formatDateTime(r.created_at),
+            updated_at: formatDateTime(r.updated_at)
+        });
+    }
+}
+
 export default async function handler(req, res) {
     if (req.method !== 'GET') return res.status(405).send('Method Not Allowed');
 
@@ -153,6 +198,46 @@ export default async function handler(req, res) {
 
     const isAdmin = auth.role === 'admin';
     const scope = String(req.query?.scope || 'all').trim();
+
+    if (scope === 'consents') {
+        if (!isAdmin) {
+            return res.status(403).send("<h1>Доступ только для администраторов</h1>");
+        }
+        try {
+            await ensureConsentTables(sql);
+            const rows = await sql`
+                SELECT
+                    id,
+                    telegram_id,
+                    parent_full_name,
+                    phone,
+                    child_full_name,
+                    school_class,
+                    restrictions,
+                    pickup_persons,
+                    created_at,
+                    updated_at
+                FROM consent_forms
+                WHERE form_key = ${CONSENT_FORM_KEY}
+                ORDER BY school_class, child_full_name, updated_at DESC
+            `;
+
+            const workbook = new exceljs.Workbook();
+            const ws = workbook.addWorksheet('Согласия (21.12-17.01)');
+            populateConsentsSheet(ws, rows, {
+                school_class: req.query?.school_class,
+                q: req.query?.q
+            });
+
+            res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+            res.setHeader('Content-Disposition', 'attachment; filename="consent_forms_dec21_jan17.xlsx"');
+            const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+            return res.status(200).send(buffer);
+        } catch (error) {
+            console.error('Ошибка экспорта согласий Excel:', error);
+            return res.status(500).send('<h1>Ошибка сервера при генерации Excel</h1>');
+        }
+    }
 
     if (scope === 'messages') {
         if (!isAdmin) {
@@ -317,30 +402,52 @@ export default async function handler(req, res) {
             });
         });
 
-        // --- ЛИСТ 3: Ответы родителей (только для админа) ---
+        // --- ЛИСТ 3: Ответы родителей и ЛИСТ 4: Согласия (только для админа) ---
         if (isAdmin) {
-            const allMessages = await sql`
-                SELECT
-                    pm.id,
-                    pm.telegram_id,
-                    pm.direction,
-                    pm.history_id,
-                    pm.reply_to_message_id,
-                    pm.sender_tg_name,
-                    pm.message_type,
-                    pm.message_text,
-                    pm.file_id,
-                    pm.file_name,
-                    pm.is_read,
-                    pm.created_at,
-                    h.message_text AS history_text
-                FROM parent_messages pm
-                LEFT JOIN history h ON h.id = pm.history_id
-                ORDER BY pm.created_at DESC
-            `;
+            await ensureConsentTables(sql);
+            const [allMessages, consentRows] = await Promise.all([
+                sql`
+                    SELECT
+                        pm.id,
+                        pm.telegram_id,
+                        pm.direction,
+                        pm.history_id,
+                        pm.reply_to_message_id,
+                        pm.sender_tg_name,
+                        pm.message_type,
+                        pm.message_text,
+                        pm.file_id,
+                        pm.file_name,
+                        pm.is_read,
+                        pm.created_at,
+                        h.message_text AS history_text
+                    FROM parent_messages pm
+                    LEFT JOIN history h ON h.id = pm.history_id
+                    ORDER BY pm.created_at DESC
+                `,
+                sql`
+                    SELECT
+                        id,
+                        telegram_id,
+                        parent_full_name,
+                        phone,
+                        child_full_name,
+                        school_class,
+                        restrictions,
+                        pickup_persons,
+                        created_at,
+                        updated_at
+                    FROM consent_forms
+                    WHERE form_key = ${CONSENT_FORM_KEY}
+                    ORDER BY school_class, child_full_name, updated_at DESC
+                `
+            ]);
             const profileMap = buildParentProfilesMap(parents);
             const wsReplies = workbook.addWorksheet('Ответы родителей');
             populateRepliesSheet(wsReplies, allMessages, profileMap);
+
+            const wsConsents = workbook.addWorksheet('Согласия (21.12-17.01)');
+            populateConsentsSheet(wsConsents, consentRows);
         }
 
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');

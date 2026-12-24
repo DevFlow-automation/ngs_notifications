@@ -7,6 +7,7 @@ import {
     updateBotStatusesBatch
 } from '../lib/botStatus.js';
 import { ensureMessageTables } from '../lib/messages.js';
+import { ensureConsentTables, getConsentWebAppUrl } from '../lib/consent.js';
 
 const sql = neon(process.env.DATABASE_URL);
 const bot = new Bot(process.env.BOT_TOKEN);
@@ -89,7 +90,13 @@ export default async function handler(req, res) {
     const rawImage = req.body?.image_base64;
     const rawImageName = req.body?.image_name;
     const requestReply = auth.role === 'admin' && Boolean(req.body?.request_reply);
+    const attachConsentForm = auth.role === 'admin' && Boolean(req.body?.attach_consent_form);
+    const consentUrl = attachConsentForm ? getConsentWebAppUrl() : '';
     const statusTargets = ['sick', 'excused', 'unexcused', 'late'];
+
+    if (attachConsentForm && !consentUrl) {
+        return res.status(400).json({ status: 'error', message: 'Переменная WEBAPP_URL не настроена на сервере' });
+    }
 
     if (rawImage && auth.role !== 'admin') {
         return res.status(403).json({ status: 'error', message: 'Рассылка изображений доступна только администратору' });
@@ -164,9 +171,10 @@ export default async function handler(req, res) {
 
         // 1. Создаем запись в истории сообщений (sender_id берется строго из проверенного Telegram initData)
         await ensureMessageTables(sql);
+        await ensureConsentTables(sql);
         const msgResult = await sql`
-            INSERT INTO history (sender_id, recipient_id, message_text, request_reply, timestamp)
-            VALUES (${auth.userId}, ${recipientRecordValue}, ${text}, ${requestReply}, NOW())
+            INSERT INTO history (sender_id, recipient_id, message_text, request_reply, attach_consent_form, timestamp)
+            VALUES (${auth.userId}, ${recipientRecordValue}, ${text}, ${requestReply}, ${attachConsentForm}, NOW())
             RETURNING id
         `;
         const newMsgId = msgResult[0].id;
@@ -180,8 +188,12 @@ export default async function handler(req, res) {
         if (requestReply) {
             actionRow.push({ text: "💬 Ответить", callback_data: `reply_${newMsgId}` });
         }
+        const inlineKeyboard = [actionRow];
+        if (attachConsentForm) {
+            inlineKeyboard.push([{ text: "📋 Заполнить согласие", web_app: { url: consentUrl } }]);
+        }
         const replyMarkup = {
-            inline_keyboard: [actionRow]
+            inline_keyboard: inlineKeyboard
         };
 
         const deliverSingle = async (pid) => {
@@ -295,7 +307,7 @@ export default async function handler(req, res) {
             console.warn(`Недоставлено (бот заблокирован/удалён/чат не найден, ${unreachableIds.length} шт.): ${unreachableIds.join(', ')}`);
         }
 
-        const resp = { status: 'success', count: successCount, has_photo: hasImage };
+        const resp = { status: 'success', count: successCount, has_photo: hasImage, attach_consent_form: attachConsentForm };
         if (auth.role === 'admin') {
             resp.failed = failedCount;
         }

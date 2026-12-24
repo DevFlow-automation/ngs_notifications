@@ -8,6 +8,12 @@ import {
     ensureMessageTables,
     formatDateTime
 } from '../lib/messages.js';
+import {
+    CONSENT_FORM_KEY,
+    CONSENT_FORM_SUBTITLE,
+    CONSENT_FORM_TITLE,
+    ensureConsentTables
+} from '../lib/consent.js';
 
 const sql = neon(process.env.DATABASE_URL);
 const tgApi = process.env.BOT_TOKEN ? new Api(process.env.BOT_TOKEN) : null;
@@ -425,6 +431,27 @@ async function handleInboxPost(req, res, auth) {
     try {
         await ensureMessageTables(sql);
 
+        if (action === 'delete_consent') {
+            await ensureConsentTables(sql);
+            const consentId = parseInt(String(req.body?.id || ''), 10);
+            if (!Number.isInteger(consentId) || consentId <= 0) {
+                return res.status(400).json({ status: 'error', message: 'Некорректный ID записи' });
+            }
+            await sql`
+                DELETE FROM consent_forms
+                WHERE id = ${consentId} AND form_key = ${CONSENT_FORM_KEY}
+            `;
+            const countRows = await sql`
+                SELECT COUNT(*)::int AS cnt
+                FROM consent_forms
+                WHERE form_key = ${CONSENT_FORM_KEY}
+            `;
+            return res.status(200).json({
+                status: 'success',
+                total: Number(countRows[0]?.cnt || 0)
+            });
+        }
+
         if (action === 'delete') {
             const messageId = parseInt(String(req.body?.message_id || ''), 10);
             const tgId = String(req.body?.telegram_id || '').trim();
@@ -675,6 +702,72 @@ async function handleInboxPost(req, res, auth) {
     }
 }
 
+async function handleConsentsGet(req, res, auth) {
+    if (auth.role !== 'admin') {
+        return res.status(403).json({ error: 'Доступ к формам согласия только для администраторов' });
+    }
+
+    try {
+        await ensureConsentTables(sql);
+
+        const rows = await sql`
+            SELECT
+                id,
+                telegram_id,
+                parent_full_name,
+                phone,
+                child_full_name,
+                school_class,
+                restrictions,
+                pickup_persons,
+                created_at,
+                updated_at
+            FROM consent_forms
+            WHERE form_key = ${CONSENT_FORM_KEY}
+            ORDER BY updated_at DESC, id DESC
+        `;
+
+        const classSet = new Set();
+        const items = rows.map(r => {
+            const cls = (r.school_class || '').trim();
+            if (cls) classSet.add(cls);
+            const createdMs = new Date(r.created_at).getTime();
+            const updatedMs = new Date(r.updated_at).getTime();
+            return {
+                id: r.id,
+                telegram_id: String(r.telegram_id),
+                parent_full_name: r.parent_full_name || '',
+                phone: r.phone || '',
+                child_full_name: r.child_full_name || '',
+                school_class: cls,
+                restrictions: r.restrictions || '',
+                pickup_persons: r.pickup_persons || '',
+                created_at: r.created_at,
+                updated_at: r.updated_at,
+                created_at_formatted: formatDateTime(r.created_at),
+                updated_at_formatted: formatDateTime(r.updated_at),
+                is_updated: Number.isFinite(createdMs) && Number.isFinite(updatedMs) && updatedMs - createdMs > 1500
+            };
+        });
+
+        const sortedClasses = [...classSet].sort((a, b) => a.localeCompare(b, 'ru', { numeric: true }));
+
+        return res.status(200).json({
+            form: {
+                key: CONSENT_FORM_KEY,
+                title: CONSENT_FORM_TITLE,
+                subtitle: CONSENT_FORM_SUBTITLE
+            },
+            items,
+            total: items.length,
+            classes: sortedClasses
+        });
+    } catch (error) {
+        console.error('Ошибка загрузки списка согласий:', error);
+        return res.status(500).json({ error: 'Ошибка загрузки списка согласий' });
+    }
+}
+
 export default async function handler(req, res) {
     if (req.method === 'GET' && req.query?.view === 'file') {
         return handleFileProxy(req, res);
@@ -696,8 +789,13 @@ export default async function handler(req, res) {
         return handleInboxGet(req, res, auth);
     }
 
+    if (req.query?.view === 'consents') {
+        return handleConsentsGet(req, res, auth);
+    }
+
     try {
         await ensureMessageTables(sql);
+        await ensureConsentTables(sql);
         const isAdmin = auth.role === 'admin';
 
         // 1. Получаем саму историю
@@ -709,6 +807,7 @@ export default async function handler(req, res) {
                 m.message_text,
                 m.photo_file_id,
                 m.request_reply,
+                m.attach_consent_form,
                 m.timestamp,
                 (SELECT COUNT(id) FROM acknowledgments a WHERE a.history_id = m.id) as ack_count,
                 (SELECT COUNT(id) FROM parent_messages pm WHERE pm.history_id = m.id AND pm.direction = 'in') as replies_count
@@ -784,6 +883,7 @@ export default async function handler(req, res) {
             };
             if (isAdmin) {
                 item.request_reply = Boolean(msg.request_reply);
+                item.attach_consent_form = Boolean(msg.attach_consent_form);
                 item.replies_count = Number(msg.replies_count || 0);
             }
             return item;

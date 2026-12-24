@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Согласие родителей — NGS</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: { sans: ['Inter', 'sans-serif'] },
+                    colors: {
+                        primary: '#4f46e5',
+                        primaryHover: '#4338ca'
+                    }
+                }
+            }
+        };
+    </script>
+    <style>
+        body {
+            background-color: #f8fafc;
+            background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+            background-size: 24px 24px;
+            background-attachment: fixed;
+        }
+        select {
+            appearance: none;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%2364748b'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E");
+            background-repeat: no-repeat;
+            background-position: right 0.9rem center;
+            background-size: 1.15em;
+        }
+    </style>
+</head>
+<body class="p-4 md:p-6 min-h-screen text-slate-900">
+    <div class="max-w-lg mx-auto">
+        <!-- Карточка формы -->
+        <div class="bg-white rounded-2xl shadow-sm ring-1 ring-slate-900/5 overflow-hidden">
+            <!-- Шапка -->
+            <div class="px-6 pt-6 pb-5 border-b border-slate-100 bg-gradient-to-b from-indigo-50/70 to-white text-center">
+                <img src="/logo.ico" alt="NGS Logo" class="h-12 w-12 object-contain mx-auto mb-3">
+                <h1 class="text-xl font-bold tracking-tight text-slate-900 leading-snug">
+                    Согласие родителей (законных представителей)
+                </h1>
+                <div class="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-100/80 text-indigo-800 text-xs font-semibold">
+                    <i class="ph-fill ph-calendar-blank text-sm"></i>
+                    с 21 декабря по 17 января
+                </div>
+            </div>
+
+            <!-- Состояние загрузки -->
+            <div id="loading_state" class="p-10 text-center text-slate-400 text-sm font-medium">
+                <i class="ph ph-spinner-gap animate-spin text-3xl text-primary block mx-auto mb-2"></i>
+                Загрузка формы...
+            </div>
+
+            <!-- Ошибка доступа (если открыто не в Telegram) -->
+            <div id="auth_error_state" class="hidden p-8 text-center">
+                <div class="w-12 h-12 rounded-2xl bg-rose-50 text-rose-500 flex items-center justify-center mx-auto mb-3">
+                    <i class="ph-fill ph-lock-key text-2xl"></i>
+                </div>
+                <h2 class="text-base font-bold text-slate-900">Откройте форму через Telegram-бот</h2>
+                <p id="auth_error_text" class="text-sm text-slate-500 mt-1.5">
+                    Для идентификации родителя форму необходимо открыть по кнопке в официальном боте NGS.
+                </p>
+            </div>
+
+            <!-- Основная форма -->
+            <form id="consentForm" class="hidden p-6 space-y-4">
+                <!-- Уведомление о предыдущей отправке -->
+                <div id="existing_banner" class="hidden rounded-xl bg-emerald-50 border border-emerald-200/80 px-4 py-3 text-xs text-emerald-800 flex items-start gap-2.5">
+                    <i class="ph-fill ph-check-circle text-emerald-600 text-lg shrink-0 mt-0.5"></i>
+                    <div>
+                        <p class="font-semibold">Вы уже отправили согласие <span id="existing_updated_at"></span></p>
+                        <p class="text-emerald-700/90 mt-0.5">Вы можете изменить любые поля ниже и сохранить повторно — предыдущие данные будут перезаписаны.</p>
+                    </div>
+                </div>
+
+                <!-- Быстрый выбор ребёнка (если в базе их несколько) -->
+                <div id="children_picker" class="hidden rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+                    <p class="text-xs font-medium text-slate-500 mb-2">Подставить данные ученика из базы:</p>
+                    <div id="children_picker_list" class="flex flex-wrap gap-1.5"></div>
+                </div>
+
+                <!-- 1. ФИО родителя -->
+                <div>
+                    <label for="parent_full_name" class="block text-sm font-semibold text-slate-700 mb-1.5">
+                        ФИО родителя <span class="text-rose-500">*</span>
+                    </label>
+                    <input
+                        type="text"
+                        id="parent_full_name"
+                        required
+                        maxlength="200"
+                        placeholder="Например, Иванов Иван Иванович"
+                        class="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors"
+                    >
+                </div>
+
+                <!-- 2. Контактный телефон -->
+                <div>
+                    <label for="phone" class="block text-sm font-semibold text-slate-700 mb-1.5">
+                        Контактный телефон <span class="text-rose-500">*</span>
+                    </label>
+                    <input
+                        type="tel"
+                        id="phone"
+                        required
+                        maxlength="60"
+                        placeholder="+998 90 123 45 67"
+                        class="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors"
+                    >
+                </div>
+
+                <!-- 3. ФИО ученика -->
+                <div>
+                    <label for="child_full_name" class="block text-sm font-semibold text-slate-700 mb-1.5">
+                        ФИО ученика <span class="text-rose-500">*</span>
+                    </label>
+                    <input
+                        type="text"
+                        id="child_full_name"
+                        required
+                        maxlength="200"
+                        placeholder="Например, Иванов Алексей Иванович"
+                        class="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors"
+                    >
+                </div>
+
+                <!-- 4. Класс -->
+                <div>
+                    <label for="school_class" class="block text-sm font-semibold text-slate-700 mb-1.5">
+                        Класс <span class="text-rose-500">*</span>
+                    </label>
+                    <select
+                        id="school_class"
+                        required
+                        class="w-full px-3.5 py-2.5 pr-10 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors"
+                    >
+                        <option value="" disabled selected>-- Выберите класс --</option>
+                        <optgroup label="Начальная школа">
+                            <option value="1А">1А</option><option value="1Б">1Б</option><option value="1В">1В</option><option value="1Г">1Г</option>
+                            <option value="2А">2А</option><option value="2Б">2Б</option><option value="2В">2В</option><option value="2Г">2Г</option>
+                            <option value="3А">3А</option><option value="3Б">3Б</option><option value="3В">3В</option><option value="3Г">3Г</option>
+                            <option value="4А">4А</option><option value="4Б">4Б</option><option value="4В">4В</option>
+                        </optgroup>
+                        <optgroup label="Старшая школа">
+                            <option value="5А">5А</option><option value="5Б">5Б</option><option value="5В">5В</option>
+                            <option value="6А">6А</option><option value="6Б">6Б</option>
+                            <option value="7А">7А</option><option value="7Б">7Б</option><option value="7В">7В</option>
+                            <option value="8А">8А</option><option value="8Б">8Б</option>
+                            <option value="9А">9А</option><option value="10А">10А</option><option value="11А">11А</option>
+                        </optgroup>
+                    </select>
+                </div>
+
+                <!-- 5. Ограничения -->
+                <div>
+                    <label for="restrictions" class="block text-sm font-semibold text-slate-700 mb-1">
+                        Ограничения
+                    </label>
+                    <p class="text-xs text-slate-500 mb-1.5 leading-relaxed">
+                        Аллергия, ограничения на физ. нагрузки, иные обстоятельства, о которых школе необходимо знать
+                    </p>
+                    <textarea
+                        id="restrictions"
+                        rows="3"
+                        maxlength="2000"
+                        placeholder="Если ограничений нет, оставьте поле пустым или напишите «Нет»"
+                        class="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 resize-y focus:bg-white focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors leading-relaxed"
+                    ></textarea>
+                </div>
+
+                <!-- 6. Кому разрешено передавать ребёнка -->
+                <div>
+                    <label for="pickup_persons" class="block text-sm font-semibold text-slate-700 mb-1.5 leading-snug">
+                        Разрешаю передавать ребёнка после окончания программы следующим лицам (Ф.И.О., контакт)
+                    </label>
+                    <textarea
+                        id="pickup_persons"
+                        rows="3"
+                        maxlength="2000"
+                        placeholder="Например: Иванова Мария Петровна, +998 90 123 45 67"
+                        class="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 resize-y focus:bg-white focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors leading-relaxed"
+                    ></textarea>
+                </div>
+
+                <!-- Ошибка валидации / отправки -->
+                <p id="form_error" class="hidden text-xs font-medium text-rose-600 bg-rose-50 border border-rose-200/80 rounded-xl px-3.5 py-2.5"></p>
+
+                <!-- Кнопка отправки -->
+                <button
+                    type="submit"
+                    id="submitBtn"
+                    class="w-full bg-primary hover:bg-primaryHover disabled:opacity-60 text-white py-3.5 px-5 rounded-xl font-semibold text-sm shadow-sm shadow-primary/30 transition-all flex items-center justify-center gap-2 mt-2"
+                >
+                    <i class="ph-fill ph-check-circle text-lg"></i>
+                    <span id="submitBtnText">Отправить согласие</span>
+                </button>
+            </form>
+
+            <!-- Экран успешной отправки -->
+            <div id="success_state" class="hidden p-7 text-center">
+                <div class="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto mb-3.5">
+                    <i class="ph-fill ph-check-circle text-3xl"></i>
+                </div>
+                <h2 id="success_title" class="text-lg font-bold text-slate-900">Согласие отправлено!</h2>
+                <p id="success_subtitle" class="text-sm text-slate-500 mt-1.5 leading-relaxed">
+                    Ваши данные успешно сохранены. Копия отправлена вам в чат с ботом.
+                </p>
+                <div class="mt-6 flex flex-col sm:flex-row gap-2.5 justify-center">
+                    <button type="button" onclick="editAgain()" class="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium ring-1 ring-slate-200 transition-colors">
+                        Изменить данные
+                    </button>
+                    <button type="button" onclick="closeWebApp()" class="px-5 py-2.5 rounded-xl bg-primary hover:bg-primaryHover text-white text-sm font-semibold shadow-sm shadow-primary/30 transition-colors">
+                        Закрыть
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const tg = window.Telegram?.WebApp;
+        if (tg) {
+            tg.ready();
+            try { tg.expand(); } catch (_) {}
+        }
+
+        let isUpdateMode = false;
+
+        function apiHeaders(extra = {}) {
+            const headers = { ...extra };
+            if (tg && tg.initData) {
+                headers['X-Telegram-Init-Data'] = tg.initData;
+            }
+            return headers;
+        }
+
+        function showError(msg) {
+            const el = document.getElementById('form_error');
+            if (!msg) {
+                el.classList.add('hidden');
+                el.textContent = '';
+                return;
+            }
+            el.textContent = msg;
+            el.classList.remove('hidden');
+        }
+
+        function setUpdateMode(updatedAtFormatted) {
+            isUpdateMode = true;
+            const banner = document.getElementById('existing_banner');
+            const dtEl = document.getElementById('existing_updated_at');
+            const btnText = document.getElementById('submitBtnText');
+            if (dtEl) dtEl.textContent = updatedAtFormatted ? `(${updatedAtFormatted})` : '';
+            if (banner) banner.classList.remove('hidden');
+            if (btnText) btnText.textContent = 'Обновить согласие';
+        }
+
+        function fillChildFields(childName, schoolClass) {
+            document.getElementById('child_full_name').value = childName || '';
+            const cls = String(schoolClass || '').trim().toUpperCase();
+            const select = document.getElementById('school_class');
+            if ([...select.options].some(o => o.value === cls)) {
+                select.value = cls;
+            }
+        }
+
+        function renderChildrenPicker(children) {
+            if (!Array.isArray(children) || children.length <= 1) return;
+            const wrap = document.getElementById('children_picker');
+            const list = document.getElementById('children_picker_list');
+            list.innerHTML = '';
+            children.forEach((child) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'px-3 py-1.5 rounded-lg bg-white hover:bg-indigo-50 text-slate-700 hover:text-primary text-xs font-medium ring-1 ring-slate-200 hover:ring-primary/30 transition-colors';
+                btn.textContent = `${child.child_full_name} (${child.school_class})`;
+                btn.addEventListener('click', () => fillChildFields(child.child_full_name, child.school_class));
+                list.appendChild(btn);
+            });
+            wrap.classList.remove('hidden');
+        }
+
+        async function loadFormData() {
+            const loadingEl = document.getElementById('loading_state');
+            const authErrEl = document.getElementById('auth_error_state');
+            const formEl = document.getElementById('consentForm');
+
+            if (!tg || !tg.initData) {
+                loadingEl.classList.add('hidden');
+                authErrEl.classList.remove('hidden');
+                return;
+            }
+
+            try {
+                const res = await fetch('/api/register?mode=consent', {
+                    method: 'GET',
+                    headers: apiHeaders()
+                });
+                const data = await res.json();
+
+                if (!res.ok || data.status !== 'success') {
+                    loadingEl.classList.add('hidden');
+                    document.getElementById('auth_error_text').textContent = data.message || 'Не удалось загрузить форму.';
+                    authErrEl.classList.remove('hidden');
+                    return;
+                }
+
+                const existing = data.existing;
+                const profile = data.profile;
+
+                if (profile && Array.isArray(profile.children)) {
+                    renderChildrenPicker(profile.children);
+                }
+
+                if (existing) {
+                    document.getElementById('parent_full_name').value = existing.parent_full_name || '';
+                    document.getElementById('phone').value = existing.phone || '';
+                    fillChildFields(existing.child_full_name, existing.school_class);
+                    document.getElementById('restrictions').value = existing.restrictions || '';
+                    document.getElementById('pickup_persons').value = existing.pickup_persons || '';
+                    setUpdateMode(existing.updated_at_formatted);
+                } else if (profile) {
+                    document.getElementById('parent_full_name').value = profile.parent_full_name || '';
+                    document.getElementById('phone').value = profile.phone || '';
+                    if (profile.children && profile.children.length > 0) {
+                        fillChildFields(profile.children[0].child_full_name, profile.children[0].school_class);
+                    }
+                }
+
+                loadingEl.classList.add('hidden');
+                formEl.classList.remove('hidden');
+            } catch (err) {
+                loadingEl.classList.add('hidden');
+                document.getElementById('auth_error_text').textContent = 'Ошибка соединения с сервером. Попробуйте открыть форму ещё раз.';
+                authErrEl.classList.remove('hidden');
+            }
+        }
+
+        document.getElementById('consentForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            showError('');
+
+            const parent_full_name = document.getElementById('parent_full_name').value.trim();
+            const phone = document.getElementById('phone').value.trim();
+            const child_full_name = document.getElementById('child_full_name').value.trim();
+            const school_class = document.getElementById('school_class').value.trim();
+            const restrictions = document.getElementById('restrictions').value.trim();
+            const pickup_persons = document.getElementById('pickup_persons').value.trim();
+
+            if (!parent_full_name) return showError('Пожалуйста, укажите ФИО родителя.');
+            if (!phone) return showError('Пожалуйста, укажите контактный телефон.');
+            if (!child_full_name) return showError('Пожалуйста, укажите ФИО ученика.');
+            if (!school_class) return showError('Пожалуйста, выберите класс из списка.');
+
+            const btn = document.getElementById('submitBtn');
+            const btnText = document.getElementById('submitBtnText');
+            const prevText = btnText.textContent;
+            btn.disabled = true;
+            btnText.textContent = 'Сохранение...';
+
+            try {
+                const res = await fetch('/api/register?mode=consent', {
+                    method: 'POST',
+                    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({
+                        mode: 'consent',
+                        parent_full_name,
+                        phone,
+                        child_full_name,
+                        school_class,
+                        restrictions,
+                        pickup_persons
+                    })
+                });
+                const result = await res.json();
+
+                if (res.ok && result.status === 'success') {
+                    setUpdateMode(result.updated_at_formatted);
+                    document.getElementById('success_title').textContent = result.updated
+                        ? 'Данные согласия обновлены!'
+                        : 'Согласие успешно отправлено!';
+                    document.getElementById('consentForm').classList.add('hidden');
+                    document.getElementById('success_state').classList.remove('hidden');
+                } else {
+                    showError(result.message || 'Не удалось сохранить данные. Попробуйте ещё раз.');
+                }
+            } catch (err) {
+                showError('Ошибка соединения с сервером. Проверьте интернет и попробуйте снова.');
+            } finally {
+                btn.disabled = false;
+                btnText.textContent = isUpdateMode ? 'Обновить согласие' : prevText;
+            }
+        });
+
+        function editAgain() {
+            document.getElementById('success_state').classList.add('hidden');
+            document.getElementById('consentForm').classList.remove('hidden');
+        }
+
+        function closeWebApp() {
+            if (tg && typeof tg.close === 'function') {
+                tg.close();
+            }
+        }
+
+        loadFormData();
+    </script>
+</body>
+</html>

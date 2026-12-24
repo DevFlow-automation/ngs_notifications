@@ -3,6 +3,7 @@ import { neon } from '@neondatabase/serverless';
 import { ADMIN_IDS, DEPUTY_IDS, TEACHERS, verifyWebhookSecret } from '../lib/auth.js';
 import { updateBotStatusSingle } from '../lib/botStatus.js';
 import { ensureMessageTables, extractIncomingMessagePayload } from '../lib/messages.js';
+import { ensureConsentTables, getConsentWebAppUrl } from '../lib/consent.js';
 
 const sql = neon(process.env.DATABASE_URL);
 const bot = new Bot(process.env.BOT_TOKEN);
@@ -77,6 +78,7 @@ bot.callbackQuery(/^ack_(\d+)$/, async (ctx) => {
 
     try {
         await ensureMessageTables(sql);
+        await ensureConsentTables(sql);
         const existing = await sql`
             SELECT id FROM acknowledgments 
             WHERE history_id = ${historyId} AND telegram_id = ${userId}
@@ -90,13 +92,24 @@ bot.callbackQuery(/^ack_(\d+)$/, async (ctx) => {
         }
         await updateBotStatusSingle(sql, userId, 'active').catch(() => {});
 
-        const histRows = await sql`SELECT request_reply FROM history WHERE id = ${historyId} LIMIT 1`;
+        const histRows = await sql`SELECT request_reply, attach_consent_form FROM history WHERE id = ${historyId} LIMIT 1`;
         await ctx.answerCallbackQuery("Вы подтвердили ознакомление!");
 
+        const remainingRows = [];
         if (histRows[0]?.request_reply) {
+            remainingRows.push([{ text: "💬 Ответить", callback_data: `reply_${historyId}` }]);
+        }
+        if (histRows[0]?.attach_consent_form) {
+            const consentUrl = getConsentWebAppUrl();
+            if (consentUrl) {
+                remainingRows.push([{ text: "📋 Заполнить согласие", web_app: { url: consentUrl } }]);
+            }
+        }
+
+        if (remainingRows.length > 0) {
             await ctx.editMessageReplyMarkup({
                 reply_markup: {
-                    inline_keyboard: [[{ text: "💬 Ответить", callback_data: `reply_${historyId}` }]]
+                    inline_keyboard: remainingRows
                 }
             }).catch(() => {});
         } else {
