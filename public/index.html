@@ -384,10 +384,31 @@
             <div id="reply_thread_list" class="p-4 md:p-5 space-y-3 overflow-y-auto flex-1 bg-slate-50/40 min-h-[200px]">
                 <div class="text-center py-8 text-slate-400 text-sm">Загрузка переписки...</div>
             </div>
-            <div class="p-4 bg-white border-t border-slate-100 space-y-2.5">
-                <textarea id="reply_input" rows="3" onkeydown="if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') submitAdminReply()" class="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder-slate-400 resize-y focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary" placeholder="Напишите ответ родителю (отправится от имени бота)..."></textarea>
+            <div id="reply_composer" ondragover="handleReplyDragOver(event)" ondragleave="handleReplyDragLeave(event)" ondrop="handleReplyDrop(event)" class="p-4 bg-white border-t border-slate-100 space-y-2.5 transition-colors">
+                <input type="file" id="reply_file_input" class="hidden" onchange="handleReplyFileInput(event)">
+                <div id="reply_attachment_preview" class="hidden flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-indigo-50/70 border border-indigo-200/80">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                        <img id="reply_attachment_thumb" src="" alt="" class="hidden w-10 h-10 rounded-lg object-cover border border-indigo-200 shrink-0 bg-white">
+                        <div id="reply_attachment_icon" class="hidden w-10 h-10 rounded-lg bg-white text-primary border border-indigo-200 flex items-center justify-center shrink-0">
+                            <i class="ph-fill ph-file-text text-xl"></i>
+                        </div>
+                        <div class="min-w-0">
+                            <p id="reply_attachment_name" class="text-xs font-semibold text-slate-800 truncate"></p>
+                            <p id="reply_attachment_meta" class="text-[11px] text-slate-500"></p>
+                        </div>
+                    </div>
+                    <button type="button" onclick="clearReplyAttachment()" title="Убрать вложение" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors shrink-0">
+                        <i class="ph ph-x text-base"></i>
+                    </button>
+                </div>
+                <textarea id="reply_input" rows="3" onkeydown="if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') submitAdminReply()" class="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder-slate-400 resize-y focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary" placeholder="Напишите ответ родителю или перетащите/вставьте фото или файл..."></textarea>
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <span id="reply_status" class="text-xs font-medium text-slate-500"></span>
+                    <div class="flex items-center gap-2 min-w-0">
+                        <button type="button" onclick="document.getElementById('reply_file_input').click()" title="Прикрепить изображение или файл (до 3.2 МБ)" class="px-3 py-2 bg-slate-100 hover:bg-slate-200/80 text-slate-700 rounded-xl font-medium transition-colors text-xs inline-flex items-center gap-1.5 shrink-0">
+                            <i class="ph ph-paperclip text-base text-primary"></i> Прикрепить
+                        </button>
+                        <span id="reply_status" class="text-xs font-medium text-slate-500 truncate"></span>
+                    </div>
                     <div class="flex items-center justify-end gap-2">
                         <button type="button" onclick="closeReplyModal()" class="px-4 py-2 bg-white border border-slate-200 text-slate-700 rounded-xl font-medium hover:bg-slate-50 transition-colors text-xs">Закрыть</button>
                         <button type="button" id="btn_send_reply" onclick="submitAdminReply()" class="px-5 py-2 bg-primary hover:bg-primaryHover disabled:opacity-60 text-white rounded-xl font-semibold shadow-sm shadow-primary/30 transition-all text-xs inline-flex items-center gap-1.5">
@@ -608,6 +629,7 @@
         let pendingInboxBroadcastFilter = null;
         let activeReplyContext = null;
         let selectedPostImage = null; // { dataUrl, name, bytes }
+        let selectedReplyFile = null; // { dataUrl, name, mime, bytes, isImage }
 
         const botStatusMeta = {
             active: { label: 'Активен', icon: 'ph-check-circle', cls: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20' },
@@ -734,22 +756,26 @@
             link.href = `/api/export?${params.toString()}`;
         }
 
-        function renderAttachmentHtml(msg, compact = false) {
+        function renderAttachmentHtml(msg, compact = false, isOut = false) {
             if (!msg.has_file) return '';
             const safeName = escapeHtml(msg.file_name || msg.message_type_label || 'Файл');
             const viewUrl = buildFileUrl(msg.id, false);
             const downloadUrl = buildFileUrl(msg.id, true);
             const mime = String(msg.mime_type || '').toLowerCase();
+            const linkCls = isOut
+                ? 'inline-flex items-center gap-1 text-xs font-medium text-indigo-100 hover:text-white underline'
+                : 'inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline';
 
             if (msg.message_type === 'photo' || mime.startsWith('image/')) {
                 const maxH = compact ? 'max-h-44' : 'max-h-60';
+                const borderCls = isOut ? 'border-white/25 bg-white/10' : 'border-slate-200 bg-slate-100';
                 return `
                     <div class="mt-2">
-                        <a href="${viewUrl}" target="_blank" rel="noopener" class="inline-block group relative overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
+                        <a href="${viewUrl}" target="_blank" rel="noopener" class="inline-block group relative overflow-hidden rounded-xl border ${borderCls}">
                             <img src="${viewUrl}" alt="${safeName}" loading="lazy" class="${maxH} max-w-full object-contain block">
                         </a>
                         <div class="mt-1">
-                            <a href="${downloadUrl}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline">
+                            <a href="${downloadUrl}" target="_blank" rel="noopener" class="${linkCls}">
                                 <i class="ph ph-download-simple"></i> Скачать фото
                             </a>
                         </div>
@@ -761,7 +787,7 @@
                 return `
                     <div class="mt-2 flex flex-col gap-1.5 max-w-sm">
                         <audio controls preload="none" src="${viewUrl}" class="w-full h-9"></audio>
-                        <a href="${downloadUrl}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline">
+                        <a href="${downloadUrl}" target="_blank" rel="noopener" class="${linkCls}">
                             <i class="ph ph-download-simple"></i> ${safeName}
                         </a>
                     </div>
@@ -771,12 +797,17 @@
             const icon = msg.message_type === 'video' || msg.message_type === 'video_note'
                 ? 'ph-video-camera'
                 : 'ph-file-text';
+            const chipCls = isOut
+                ? 'inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-medium transition-colors border border-white/20'
+                : 'inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/70 text-slate-800 text-xs font-medium transition-colors border border-slate-200';
+            const iconColor = isOut ? 'text-white' : 'text-primary';
+            const dlColor = isOut ? 'text-indigo-100' : 'text-slate-500';
             return `
                 <div class="mt-2">
-                    <a href="${downloadUrl}" target="_blank" rel="noopener" class="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/70 text-slate-800 text-xs font-medium transition-colors border border-slate-200">
-                        <i class="ph-fill ${icon} text-primary text-base shrink-0"></i>
+                    <a href="${downloadUrl}" target="_blank" rel="noopener" class="${chipCls}">
+                        <i class="ph-fill ${icon} ${iconColor} text-base shrink-0"></i>
                         <span class="truncate max-w-[240px]">${safeName}</span>
-                        <i class="ph ph-download-simple text-slate-500 shrink-0"></i>
+                        <i class="ph ph-download-simple ${dlColor} shrink-0"></i>
                     </a>
                 </div>
             `;
@@ -952,7 +983,8 @@
                                     <span class="inline-flex items-center gap-1"><i class="ph-fill ph-arrow-bend-up-left"></i> Ответ администратора</span>
                                     <span class="text-emerald-700/80 font-normal">${escapeHtml(r.time)}</span>
                                 </div>
-                                <p class="text-xs text-slate-800 whitespace-pre-wrap break-words">${escapeHtml(r.text)}</p>
+                                ${r.text ? `<p class="text-xs text-slate-800 whitespace-pre-wrap break-words">${escapeHtml(r.text)}</p>` : ''}
+                                ${r.has_file ? renderAttachmentHtml(r, true, false) : ''}
                             </div>
                         `).join('')}
                     </div>`
@@ -1101,6 +1133,7 @@
 
             parentInfo.textContent = `${msg.parent_full_name}${msg.phone ? ' • ' + msg.phone : ''} • TG ID: ${msg.telegram_id}`;
             inputEl.value = '';
+            clearReplyAttachment();
             statusEl.textContent = '';
             statusEl.className = 'text-xs font-medium text-slate-500';
             threadEl.innerHTML = '<div class="text-center py-8 text-slate-400 text-sm"><i class="ph ph-spinner-gap animate-spin text-2xl block mx-auto mb-1"></i> Загрузка переписки...</div>';
@@ -1143,7 +1176,7 @@
                     const textHtml = m.message_text
                         ? `<div class="text-sm whitespace-pre-wrap break-words leading-relaxed">${escapeHtml(m.message_text)}</div>`
                         : '';
-                    const fileHtml = !isOut ? renderAttachmentHtml(m, true) : '';
+                    const fileHtml = m.has_file ? renderAttachmentHtml(m, true, isOut) : '';
 
                     return `
                         <div class="max-w-[88%] ${bubbleCls} px-3.5 py-2.5 shadow-sm">
@@ -1171,7 +1204,103 @@
                 modal.classList.add('hidden');
                 modal.classList.remove('flex');
                 activeReplyContext = null;
+                clearReplyAttachment();
             }, 300);
+        }
+
+        async function selectReplyAttachmentFile(file) {
+            if (!file) return;
+            const statusEl = document.getElementById('reply_status');
+            statusEl.className = 'text-xs font-medium text-primary truncate';
+            statusEl.textContent = 'Подготовка файла...';
+
+            try {
+                const isCompressibleImage = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes((file.type || '').toLowerCase());
+                let prepared;
+                if (isCompressibleImage) {
+                    const imgData = await preparePostImage(file);
+                    const mimeMatch = /^data:([^;]+);base64,/i.exec(imgData.dataUrl);
+                    prepared = {
+                        dataUrl: imgData.dataUrl,
+                        name: imgData.name,
+                        mime: mimeMatch ? mimeMatch[1] : (file.type || 'image/jpeg'),
+                        bytes: imgData.bytes,
+                        isImage: true
+                    };
+                } else {
+                    if (file.size > 3.2 * 1024 * 1024) {
+                        throw new Error('Файл слишком большой (максимум 3.2 МБ)');
+                    }
+                    const dataUrl = await readFileAsDataUrl(file);
+                    const isImg = (file.type || '').toLowerCase().startsWith('image/');
+                    prepared = {
+                        dataUrl,
+                        name: file.name || 'file',
+                        mime: file.type || 'application/octet-stream',
+                        bytes: file.size,
+                        isImage: isImg
+                    };
+                }
+
+                selectedReplyFile = prepared;
+                const previewWrap = document.getElementById('reply_attachment_preview');
+                const thumb = document.getElementById('reply_attachment_thumb');
+                const iconBox = document.getElementById('reply_attachment_icon');
+                document.getElementById('reply_attachment_name').textContent = prepared.name;
+                document.getElementById('reply_attachment_meta').textContent = `${prepared.isImage ? 'Изображение' : 'Файл'} • ${formatBytes(prepared.bytes)}`;
+
+                if (prepared.isImage) {
+                    thumb.src = prepared.dataUrl;
+                    thumb.classList.remove('hidden');
+                    iconBox.classList.add('hidden');
+                } else {
+                    thumb.src = '';
+                    thumb.classList.add('hidden');
+                    iconBox.classList.remove('hidden');
+                }
+                previewWrap.classList.remove('hidden');
+                statusEl.textContent = '';
+            } catch (err) {
+                statusEl.className = 'text-xs font-medium text-rose-600 truncate';
+                statusEl.textContent = err.message || 'Не удалось прикрепить файл';
+            }
+        }
+
+        function handleReplyFileInput(event) {
+            const file = event.target?.files?.[0];
+            if (file) selectReplyAttachmentFile(file);
+            event.target.value = '';
+        }
+
+        function handleReplyDragOver(event) {
+            event.preventDefault();
+            const el = document.getElementById('reply_composer');
+            if (el) el.classList.add('bg-indigo-50/70');
+        }
+
+        function handleReplyDragLeave(event) {
+            event.preventDefault();
+            const el = document.getElementById('reply_composer');
+            if (el) el.classList.remove('bg-indigo-50/70');
+        }
+
+        function handleReplyDrop(event) {
+            event.preventDefault();
+            handleReplyDragLeave(event);
+            const file = event.dataTransfer?.files?.[0];
+            if (file) selectReplyAttachmentFile(file);
+        }
+
+        function clearReplyAttachment() {
+            selectedReplyFile = null;
+            const input = document.getElementById('reply_file_input');
+            if (input) input.value = '';
+            const previewWrap = document.getElementById('reply_attachment_preview');
+            if (previewWrap) previewWrap.classList.add('hidden');
+            const thumb = document.getElementById('reply_attachment_thumb');
+            if (thumb) { thumb.src = ''; thumb.classList.add('hidden'); }
+            const iconBox = document.getElementById('reply_attachment_icon');
+            if (iconBox) iconBox.classList.add('hidden');
         }
 
         async function submitAdminReply() {
@@ -1180,32 +1309,41 @@
             const btn = document.getElementById('btn_send_reply');
             const statusEl = document.getElementById('reply_status');
             const text = inputEl.value.trim();
+            const hasFile = Boolean(selectedReplyFile?.dataUrl);
 
-            if (!text) {
+            if (!text && !hasFile) {
                 statusEl.className = 'text-xs font-medium text-rose-600';
-                statusEl.textContent = 'Введите текст ответа';
+                statusEl.textContent = 'Введите текст или прикрепите файл';
                 return;
             }
 
             btn.disabled = true;
             statusEl.className = 'text-xs font-medium text-primary';
-            statusEl.textContent = 'Отправка в Telegram...';
+            statusEl.textContent = hasFile ? 'Отправка файла в Telegram...' : 'Отправка в Telegram...';
+
+            const payload = {
+                action: 'reply',
+                telegram_id: activeReplyContext.telegram_id,
+                reply_to_message_id: activeReplyContext.reply_to_message_id,
+                history_id: activeReplyContext.history_id,
+                text
+            };
+            if (hasFile) {
+                payload.file_base64 = selectedReplyFile.dataUrl;
+                payload.file_name = selectedReplyFile.name;
+                payload.file_mime = selectedReplyFile.mime;
+            }
 
             try {
                 const res = await fetch('/api/history', {
                     method: 'POST',
                     headers: apiHeaders({ 'Content-Type': 'application/json' }),
-                    body: JSON.stringify({
-                        action: 'reply',
-                        telegram_id: activeReplyContext.telegram_id,
-                        reply_to_message_id: activeReplyContext.reply_to_message_id,
-                        history_id: activeReplyContext.history_id,
-                        text
-                    })
+                    body: JSON.stringify(payload)
                 });
                 const data = await res.json();
                 if (data.status === 'success') {
                     inputEl.value = '';
+                    clearReplyAttachment();
                     statusEl.className = 'text-xs font-medium text-emerald-600';
                     statusEl.textContent = 'Ответ отправлен родителю!';
                     updateUnreadBadge(Number(data.unread_count || 0));
@@ -1405,13 +1543,30 @@
             }
         }
 
-        // Поддержка вставки изображения через Ctrl+V на вкладке «Рассылка»
+        // Поддержка вставки изображения/файла через Ctrl+V на вкладке «Рассылка» и в окне ответа
         document.addEventListener('paste', (event) => {
             if (userRole !== 'admin') return;
-            const sendTab = document.getElementById('tab_send');
-            if (!sendTab || sendTab.classList.contains('hidden')) return;
             const items = event.clipboardData?.items;
             if (!items) return;
+
+            const replyModal = document.getElementById('reply_modal');
+            const isReplyOpen = replyModal && !replyModal.classList.contains('hidden');
+            if (isReplyOpen) {
+                for (const item of items) {
+                    if (item.kind === 'file') {
+                        const file = item.getAsFile();
+                        if (file) {
+                            event.preventDefault();
+                            selectReplyAttachmentFile(file);
+                            break;
+                        }
+                    }
+                }
+                return;
+            }
+
+            const sendTab = document.getElementById('tab_send');
+            if (!sendTab || sendTab.classList.contains('hidden')) return;
             for (const item of items) {
                 if (item.type && item.type.startsWith('image/')) {
                     const file = item.getAsFile();

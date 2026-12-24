@@ -1,5 +1,5 @@
 import { neon } from '@neondatabase/serverless';
-import { Api } from 'grammy';
+import { Api, InputFile } from 'grammy';
 import { ADMIN_IDS, DEPUTY_IDS, TEACHERS, authenticateRequest } from '../lib/auth.js';
 import { classifyTelegramError, updateBotStatusSingle } from '../lib/botStatus.js';
 import {
@@ -16,6 +16,48 @@ const tgNameCache = new Map();
 const SAFE_INLINE_MIME_PREFIXES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'audio/', 'video/'];
 const SAFE_INLINE_MIMES = new Set(['application/pdf']);
 const MAX_PROXY_BYTES = 4.2 * 1024 * 1024; // Запас под лимит 4.5 МБ на ответ Vercel Serverless
+const MAX_UPLOAD_BYTES = 3.2 * 1024 * 1024; // Декодированный лимит вложения в ответе админа
+
+function isSendablePhotoBuffer(buf, mime) {
+    if (!buf || buf.length < 12) return false;
+    const m = String(mime || '').toLowerCase();
+    if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(m)) return false;
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true; // JPEG
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return true; // PNG
+    if (
+        buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+        buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50
+    ) return true; // WEBP
+    return false;
+}
+
+function parseReplyFilePayload(rawDataUrl, rawName, rawMime) {
+    if (!rawDataUrl) return null;
+    const str = String(rawDataUrl).trim();
+    if (!str) return null;
+
+    const match = /^data:([^;,\s]*);base64,([A-Za-z0-9+/=\s]+)$/i.exec(str);
+    if (!match) {
+        return { error: 'Некорректный формат файла' };
+    }
+
+    const mime = (match[1] || rawMime || 'application/octet-stream').toLowerCase().trim() || 'application/octet-stream';
+    const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    if (buffer.length === 0) {
+        return { error: 'Файл пустой' };
+    }
+    if (buffer.length > MAX_UPLOAD_BYTES) {
+        return { error: 'Файл слишком большой (максимум 3.2 МБ)' };
+    }
+
+    const safeName = String(rawName || 'file')
+        .replace(/[/\\:*?"<>|\r\n]/g, '_')
+        .trim()
+        .slice(0, 120) || 'file';
+
+    const asPhoto = isSendablePhotoBuffer(buffer, mime);
+    return { buffer, filename: safeName, mime, asPhoto };
+}
 
 async function getTelegramName(userId) {
     if (!tgApi || !userId) return null;
@@ -273,6 +315,11 @@ async function handleInboxGet(req, res, auth) {
             const replyObj = {
                 id: m.id,
                 text: m.message_text || '',
+                message_type: m.message_type || 'text',
+                message_type_label: MESSAGE_TYPE_LABELS[m.message_type] || 'Сообщение',
+                has_file: Boolean(m.file_id),
+                file_name: m.file_name || null,
+                mime_type: m.mime_type || null,
                 created_at: m.created_at,
                 time: formatDateTime(m.created_at)
             };
@@ -418,6 +465,12 @@ async function handleInboxPost(req, res, auth) {
 
             const telegramId = String(req.body?.telegram_id || '').trim();
             const text = String(req.body?.text || '').trim();
+            const parsedFile = parseReplyFilePayload(req.body?.file_base64, req.body?.file_name, req.body?.file_mime);
+            if (parsedFile?.error) {
+                return res.status(400).json({ status: 'error', message: parsedFile.error });
+            }
+            const hasFile = Boolean(parsedFile);
+
             const replyToMsgId = parseInt(String(req.body?.reply_to_message_id || ''), 10);
             const validReplyToId = Number.isInteger(replyToMsgId) && replyToMsgId > 0 ? replyToMsgId : null;
             const rawHistoryId = parseInt(String(req.body?.history_id || ''), 10);
@@ -426,8 +479,11 @@ async function handleInboxPost(req, res, auth) {
             if (!/^\d{5,15}$/.test(telegramId)) {
                 return res.status(400).json({ status: 'error', message: 'Некорректный Telegram ID получателя' });
             }
-            if (!text || text.length > 3900) {
-                return res.status(400).json({ status: 'error', message: 'Текст ответа должен быть от 1 до 3900 символов' });
+            if (!hasFile && (!text || text.length > 3900)) {
+                return res.status(400).json({ status: 'error', message: 'Введите текст ответа или прикрепите файл' });
+            }
+            if (hasFile && text.length > 3900) {
+                return res.status(400).json({ status: 'error', message: 'Текст ответа не должен превышать 3900 символов' });
             }
 
             let origTelegramMessageId = null;
@@ -446,22 +502,89 @@ async function handleInboxPost(req, res, auth) {
                 }
             }
 
-            const outgoingText = `📩 Ответ администрации школы:\n\n${text}`;
-            let sent;
-            try {
+            const outgoingText = text
+                ? `📩 Ответ администрации школы:\n\n${text}`
+                : '📩 Ответ администрации школы:';
+
+            const replyOpts = origTelegramMessageId
+                ? { reply_parameters: { message_id: Number(origTelegramMessageId), allow_sending_without_reply: true } }
+                : {};
+
+            let sent = null;
+            let savedMessageType = 'text';
+            let savedFileId = null;
+            let savedFileName = null;
+            let savedMimeType = null;
+
+            const callWithReplyFallback = async (fn) => {
                 if (origTelegramMessageId) {
                     try {
-                        sent = await tgApi.sendMessage(telegramId, outgoingText, {
-                            reply_parameters: {
-                                message_id: Number(origTelegramMessageId),
-                                allow_sending_without_reply: true
-                            }
-                        });
-                    } catch {
-                        sent = await tgApi.sendMessage(telegramId, outgoingText);
+                        return await fn(replyOpts);
+                    } catch (err) {
+                        if (err?.error_code === 400 && String(err?.description || '').toLowerCase().includes('reply')) {
+                            return await fn({});
+                        }
+                        throw err;
                     }
+                }
+                return await fn({});
+            };
+
+            try {
+                if (!hasFile) {
+                    sent = await callWithReplyFallback((opts) => tgApi.sendMessage(telegramId, outgoingText, opts));
                 } else {
-                    sent = await tgApi.sendMessage(telegramId, outgoingText);
+                    const captionForMedia = outgoingText.length <= 1024 ? outgoingText : '📩 Ответ администрации школы:';
+                    const needSeparateText = outgoingText.length > 1024;
+
+                    const sendAsDocument = async (opts) => {
+                        const docSent = await tgApi.sendDocument(
+                            telegramId,
+                            new InputFile(parsedFile.buffer, parsedFile.filename),
+                            { caption: captionForMedia, ...opts }
+                        );
+                        savedMessageType = 'document';
+                        savedFileId = docSent?.document?.file_id
+                            || docSent?.animation?.file_id
+                            || docSent?.video?.file_id
+                            || docSent?.audio?.file_id
+                            || null;
+                        savedFileName = docSent?.document?.file_name || parsedFile.filename;
+                        savedMimeType = docSent?.document?.mime_type || parsedFile.mime;
+                        return docSent;
+                    };
+
+                    if (parsedFile.asPhoto) {
+                        try {
+                            sent = await callWithReplyFallback((opts) =>
+                                tgApi.sendPhoto(
+                                    telegramId,
+                                    new InputFile(parsedFile.buffer, parsedFile.filename),
+                                    { caption: captionForMedia, ...opts }
+                                )
+                            );
+                            savedMessageType = 'photo';
+                            if (Array.isArray(sent?.photo) && sent.photo.length > 0) {
+                                savedFileId = sent.photo[sent.photo.length - 1].file_id;
+                            }
+                            savedFileName = parsedFile.filename;
+                            savedMimeType = parsedFile.mime;
+                        } catch (photoErr) {
+                            const desc = String(photoErr?.description || '').toLowerCase();
+                            if (photoErr?.error_code === 400 && desc.includes('photo')) {
+                                // Если Telegram отверг размеры/пропорции как фото — отправляем как документ
+                                sent = await callWithReplyFallback(sendAsDocument);
+                            } else {
+                                throw photoErr;
+                            }
+                        }
+                    } else {
+                        sent = await callWithReplyFallback(sendAsDocument);
+                    }
+
+                    if (needSeparateText) {
+                        await tgApi.sendMessage(telegramId, outgoingText);
+                    }
                 }
             } catch (tgErr) {
                 const classified = classifyTelegramError(tgErr);
@@ -492,6 +615,9 @@ async function handleInboxPost(req, res, auth) {
                     sender_admin_id,
                     message_type,
                     message_text,
+                    file_id,
+                    file_name,
+                    mime_type,
                     telegram_message_id,
                     is_read,
                     created_at
@@ -502,8 +628,11 @@ async function handleInboxPost(req, res, auth) {
                     ${historyId},
                     ${validReplyToId},
                     ${auth.userId},
-                    'text',
+                    ${savedMessageType},
                     ${text},
+                    ${savedFileId},
+                    ${savedFileName},
+                    ${savedMimeType},
                     ${sent?.message_id || null},
                     TRUE,
                     NOW()

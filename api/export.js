@@ -113,7 +113,15 @@ function populateRepliesSheet(wsReplies, allMessages, profileMap, filters = {}) 
             : 'Прямое сообщение в бот';
 
         const statusLabel = answered ? 'Отвечено' : (m.is_read ? 'Прочитано' : 'Новое');
-        const adminReplyText = replies.map(r => r.message_text || '').filter(Boolean).join('\n---\n');
+        const adminReplyText = replies.map(r => {
+            const parts = [];
+            if (r.message_text) parts.push(r.message_text);
+            if (r.file_id) {
+                const rType = MESSAGE_TYPE_LABELS[r.message_type] || 'Файл';
+                parts.push(`[${rType}${r.file_name ? `: ${r.file_name}` : ''}]`);
+            }
+            return parts.join('\n');
+        }).filter(Boolean).join('\n---\n');
         const adminReplyTime = replies.length > 0 ? formatDateTime(replies[replies.length - 1].created_at) : '';
 
         rowNum++;
