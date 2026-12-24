@@ -1,10 +1,21 @@
 import { neon } from '@neondatabase/serverless';
 import { Api } from 'grammy';
 import { ADMIN_IDS, DEPUTY_IDS, TEACHERS, authenticateRequest } from '../lib/auth.js';
+import { classifyTelegramError, updateBotStatusSingle } from '../lib/botStatus.js';
+import {
+    MESSAGE_TYPE_LABELS,
+    buildParentProfilesMap,
+    ensureMessageTables,
+    formatDateTime
+} from '../lib/messages.js';
 
 const sql = neon(process.env.DATABASE_URL);
 const tgApi = process.env.BOT_TOKEN ? new Api(process.env.BOT_TOKEN) : null;
 const tgNameCache = new Map();
+
+const SAFE_INLINE_MIME_PREFIXES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'audio/', 'video/'];
+const SAFE_INLINE_MIMES = new Set(['application/pdf']);
+const MAX_PROXY_BYTES = 4.2 * 1024 * 1024; // Запас под лимит 4.5 МБ на ответ Vercel Serverless
 
 async function getTelegramName(userId) {
     if (!tgApi || !userId) return null;
@@ -20,23 +31,512 @@ async function getTelegramName(userId) {
     }
 }
 
-export default async function handler(req, res) {
-    if (req.method !== 'GET') return res.status(405).json({ error: "Method Not Allowed" });
+function isSafeInlineMime(mime) {
+    if (!mime) return false;
+    const lower = String(mime).toLowerCase().split(';')[0].trim();
+    if (SAFE_INLINE_MIMES.has(lower)) return true;
+    return SAFE_INLINE_MIME_PREFIXES.some(prefix => lower.startsWith(prefix));
+}
 
-    const auth = authenticateRequest(req);
-    if (!auth.authenticated) return res.status(401).json({ error: "Требуется авторизация через Telegram" });
-    if (auth.role === 'none') return res.status(403).json({ error: "Нет доступа" });
+async function handleFileProxy(req, res) {
+    const auth = authenticateRequest(req, { allowExportToken: true });
+    if (!auth.authenticated) return res.status(401).send('Требуется авторизация');
+    if (auth.role !== 'admin') return res.status(403).send('Доступ только для администраторов');
+    if (!tgApi || !process.env.BOT_TOKEN) return res.status(500).send('BOT_TOKEN не настроен');
+
+    const messageId = parseInt(String(req.query?.message_id || ''), 10);
+    if (!Number.isInteger(messageId) || messageId <= 0) {
+        return res.status(400).send('Некорректный ID сообщения');
+    }
 
     try {
+        await ensureMessageTables(sql);
+        const rows = await sql`
+            SELECT file_id, file_name, mime_type, message_type
+            FROM parent_messages
+            WHERE id = ${messageId} AND file_id IS NOT NULL
+            LIMIT 1
+        `;
+        if (rows.length === 0) {
+            return res.status(404).send('Файл не найден');
+        }
+
+        const record = rows[0];
+        const tgFile = await tgApi.getFile(record.file_id);
+        if (!tgFile?.file_path) {
+            return res.status(404).send('Файл недоступен в Telegram');
+        }
+        if (tgFile.file_size && tgFile.file_size > MAX_PROXY_BYTES) {
+            return res.status(413).send('Файл слишком большой (> 4 МБ) для прямой загрузки через WebApp.');
+        }
+
+        const fileUrl = `https://api.telegram.org/file/bot${process.env.BOT_TOKEN}/${tgFile.file_path}`;
+        const upstream = await fetch(fileUrl);
+        if (!upstream.ok) {
+            return res.status(502).send('Не удалось скачать файл из Telegram');
+        }
+
+        const arrayBuf = await upstream.arrayBuffer();
+        const buffer = Buffer.from(arrayBuf);
+        if (buffer.length > MAX_PROXY_BYTES) {
+            return res.status(413).send('Файл слишком большой (> 4 МБ) для прямой загрузки через WebApp.');
+        }
+
+        const rawMime = record.mime_type || upstream.headers.get('content-type') || 'application/octet-stream';
+        const forceDownload = req.query?.download === '1' || !isSafeInlineMime(rawMime);
+        const fileName = String(record.file_name || `file_${messageId}`).replace(/[\r\n"]/g, '_');
+        const encodedName = encodeURIComponent(fileName);
+
+        res.setHeader('Content-Type', rawMime);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.setHeader(
+            'Content-Disposition',
+            `${forceDownload ? 'attachment' : 'inline'}; filename*=UTF-8''${encodedName}`
+        );
+
+        return res.status(200).send(buffer);
+    } catch (error) {
+        console.error('Ошибка проксирования файла Telegram:', error);
+        return res.status(500).send('Ошибка загрузки файла');
+    }
+}
+
+async function handleInboxGet(req, res, auth) {
+    if (auth.role !== 'admin') {
+        return res.status(403).json({ error: 'Доступ к ответам только для администраторов' });
+    }
+
+    try {
+        await ensureMessageTables(sql);
+
+        // Загрузка полной переписки с одним родителем (для модального окна ответа)
+        const threadTgId = String(req.query?.telegram_id || '').trim();
+        if (threadTgId) {
+            if (!/^\d{5,15}$/.test(threadTgId)) {
+                return res.status(400).json({ error: 'Некорректный Telegram ID' });
+            }
+
+            const [parentRows, threadRows] = await Promise.all([
+                sql`
+                    SELECT telegram_id, parent_full_name, child_full_name, school_class, phone, email, student_status
+                    FROM parents
+                    WHERE telegram_id = ${threadTgId}
+                    ORDER BY school_class, child_full_name
+                `,
+                sql`
+                    SELECT
+                        pm.id,
+                        pm.telegram_id,
+                        pm.direction,
+                        pm.history_id,
+                        pm.reply_to_message_id,
+                        pm.sender_tg_name,
+                        pm.sender_tg_username,
+                        pm.message_type,
+                        pm.message_text,
+                        pm.file_id,
+                        pm.file_name,
+                        pm.mime_type,
+                        pm.is_read,
+                        pm.created_at,
+                        h.message_text AS history_text
+                    FROM parent_messages pm
+                    LEFT JOIN history h ON h.id = pm.history_id
+                    WHERE pm.telegram_id = ${threadTgId}
+                    ORDER BY pm.created_at DESC
+                    LIMIT 100
+                `
+            ]);
+
+            const profileMap = buildParentProfilesMap(parentRows);
+            const profile = profileMap.get(threadTgId) || null;
+            const latestInbound = threadRows.find(r => r.direction === 'in');
+
+            const messages = threadRows.reverse().map(m => ({
+                id: m.id,
+                direction: m.direction,
+                history_id: m.history_id || null,
+                history_snippet: m.history_text
+                    ? (m.history_text.length > 90 ? `${m.history_text.slice(0, 90)}…` : m.history_text)
+                    : null,
+                message_type: m.message_type,
+                message_type_label: MESSAGE_TYPE_LABELS[m.message_type] || 'Сообщение',
+                message_text: m.message_text || '',
+                has_file: Boolean(m.file_id),
+                file_name: m.file_name || null,
+                mime_type: m.mime_type || null,
+                is_read: Boolean(m.is_read),
+                created_at: m.created_at,
+                time: formatDateTime(m.created_at)
+            }));
+
+            return res.status(200).json({
+                parent: {
+                    telegram_id: threadTgId,
+                    registered: Boolean(profile),
+                    parent_full_name: profile?.parent_full_name || latestInbound?.sender_tg_name || `Telegram ID ${threadTgId}`,
+                    phone: profile?.phone || '',
+                    children: profile?.children || [],
+                    classes: profile?.classes || [],
+                    sender_tg_name: latestInbound?.sender_tg_name || '',
+                    sender_tg_username: latestInbound?.sender_tg_username || ''
+                },
+                messages
+            });
+        }
+
+        // Общий список входящих ответов + метаданные для фильтров
+        const [allMessages, parentRows, unreadRows, broadcasts] = await Promise.all([
+            sql`
+                SELECT
+                    pm.id,
+                    pm.telegram_id,
+                    pm.direction,
+                    pm.history_id,
+                    pm.reply_to_message_id,
+                    pm.sender_admin_id,
+                    pm.sender_tg_name,
+                    pm.sender_tg_username,
+                    pm.message_type,
+                    pm.message_text,
+                    pm.file_id,
+                    pm.file_name,
+                    pm.mime_type,
+                    pm.is_read,
+                    pm.created_at,
+                    h.message_text AS history_text,
+                    h.timestamp AS history_timestamp
+                FROM parent_messages pm
+                LEFT JOIN history h ON h.id = pm.history_id
+                ORDER BY pm.created_at DESC
+                LIMIT 500
+            `,
+            sql`
+                SELECT telegram_id, parent_full_name, child_full_name, school_class, phone, email, student_status
+                FROM parents
+                ORDER BY school_class, child_full_name
+            `,
+            sql`
+                SELECT
+                    COUNT(*) FILTER (WHERE direction = 'in' AND is_read = FALSE)::int AS unread_count,
+                    COUNT(*) FILTER (WHERE direction = 'in')::int AS total_incoming
+                FROM parent_messages
+            `,
+            sql`
+                SELECT
+                    h.id,
+                    h.recipient_id,
+                    h.message_text,
+                    h.request_reply,
+                    h.timestamp,
+                    (SELECT COUNT(*)::int FROM parent_messages pm WHERE pm.history_id = h.id AND pm.direction = 'in') AS replies_count
+                FROM history h
+                WHERE h.request_reply = TRUE
+                   OR EXISTS (SELECT 1 FROM parent_messages pm WHERE pm.history_id = h.id AND pm.direction = 'in')
+                ORDER BY h.timestamp DESC
+                LIMIT 30
+            `
+        ]);
+
+        const profileMap = buildParentProfilesMap(parentRows);
+
+        const outboundByReplyId = new Map();
+        const outboundByTgId = new Map();
+
+        for (const m of allMessages) {
+            if (m.direction !== 'out') continue;
+            const replyObj = {
+                id: m.id,
+                text: m.message_text || '',
+                created_at: m.created_at,
+                time: formatDateTime(m.created_at)
+            };
+            if (m.reply_to_message_id) {
+                if (!outboundByReplyId.has(m.reply_to_message_id)) {
+                    outboundByReplyId.set(m.reply_to_message_id, []);
+                }
+                outboundByReplyId.get(m.reply_to_message_id).push(replyObj);
+            }
+            const tgKey = String(m.telegram_id);
+            if (!outboundByTgId.has(tgKey)) outboundByTgId.set(tgKey, []);
+            outboundByTgId.get(tgKey).push(replyObj);
+        }
+
+        const classSet = new Set();
+        const items = [];
+
+        for (const m of allMessages) {
+            if (m.direction !== 'in') continue;
+            const tgKey = String(m.telegram_id);
+            const profile = profileMap.get(tgKey) || null;
+            if (profile) {
+                profile.classes.forEach(c => classSet.add(c));
+            }
+
+            // Привязываем явные ответы админа на это сообщение или самый свежий ответ админа этому родителю после сообщения
+            let replies = [...(outboundByReplyId.get(m.id) || [])].reverse();
+            if (replies.length === 0) {
+                const msgTs = new Date(m.created_at).getTime();
+                const parentOutbound = (outboundByTgId.get(tgKey) || [])
+                    .filter(r => new Date(r.created_at).getTime() >= msgTs)
+                    .reverse();
+                if (parentOutbound.length > 0) {
+                    replies = [parentOutbound[parentOutbound.length - 1]];
+                }
+            }
+
+            const rawHistText = m.history_text ? String(m.history_text).trim() : '';
+            items.push({
+                id: m.id,
+                telegram_id: tgKey,
+                registered: Boolean(profile),
+                parent_full_name: profile?.parent_full_name || m.sender_tg_name || `Telegram ID ${tgKey}`,
+                phone: profile?.phone || '',
+                children: profile?.children || [],
+                classes: profile?.classes || [],
+                sender_tg_name: m.sender_tg_name || '',
+                sender_tg_username: m.sender_tg_username || '',
+                history_id: m.history_id || null,
+                history_snippet: rawHistText
+                    ? (rawHistText.length > 100 ? `${rawHistText.slice(0, 100)}…` : rawHistText)
+                    : null,
+                history_time: m.history_timestamp ? formatDateTime(m.history_timestamp) : null,
+                message_type: m.message_type,
+                message_type_label: MESSAGE_TYPE_LABELS[m.message_type] || 'Сообщение',
+                message_text: m.message_text || '',
+                has_file: Boolean(m.file_id),
+                file_name: m.file_name || null,
+                mime_type: m.mime_type || null,
+                is_read: Boolean(m.is_read),
+                answered: replies.length > 0,
+                admin_replies: replies,
+                created_at: m.created_at,
+                time: formatDateTime(m.created_at)
+            });
+        }
+
+        const sortedClasses = [...classSet].sort((a, b) => a.localeCompare(b, 'ru', { numeric: true }));
+        const formattedBroadcasts = broadcasts.map(b => {
+            const snippet = String(b.message_text || '').trim();
+            return {
+                id: b.id,
+                snippet: snippet.length > 70 ? `${snippet.slice(0, 70)}…` : snippet,
+                time: formatDateTime(b.timestamp),
+                replies_count: Number(b.replies_count || 0),
+                request_reply: Boolean(b.request_reply)
+            };
+        });
+
+        return res.status(200).json({
+            messages: items,
+            unread_count: Number(unreadRows[0]?.unread_count || 0),
+            total_incoming: Number(unreadRows[0]?.total_incoming || 0),
+            classes: sortedClasses,
+            broadcasts: formattedBroadcasts
+        });
+    } catch (error) {
+        console.error('Ошибка загрузки входящих ответов:', error);
+        return res.status(500).json({ error: 'Ошибка загрузки входящих сообщений' });
+    }
+}
+
+async function handleInboxPost(req, res, auth) {
+    if (auth.role !== 'admin') {
+        return res.status(403).json({ status: 'error', message: 'Доступ только для администраторов' });
+    }
+
+    const action = String(req.body?.action || '').trim();
+
+    try {
+        await ensureMessageTables(sql);
+
+        if (action === 'mark_read') {
+            const markAll = Boolean(req.body?.all);
+            const messageId = parseInt(String(req.body?.message_id || ''), 10);
+            const tgId = String(req.body?.telegram_id || '').trim();
+
+            if (markAll) {
+                await sql`UPDATE parent_messages SET is_read = TRUE WHERE direction = 'in' AND is_read = FALSE`;
+            } else if (Number.isInteger(messageId) && messageId > 0) {
+                await sql`UPDATE parent_messages SET is_read = TRUE WHERE id = ${messageId} AND direction = 'in'`;
+            } else if (/^\d{5,15}$/.test(tgId)) {
+                await sql`UPDATE parent_messages SET is_read = TRUE WHERE telegram_id = ${tgId} AND direction = 'in'`;
+            } else {
+                return res.status(400).json({ status: 'error', message: 'Не указаны параметры mark_read' });
+            }
+
+            const rows = await sql`
+                SELECT COUNT(*)::int AS cnt FROM parent_messages WHERE direction = 'in' AND is_read = FALSE
+            `;
+            return res.status(200).json({ status: 'success', unread_count: Number(rows[0]?.cnt || 0) });
+        }
+
+        if (action === 'reply') {
+            if (!tgApi) {
+                return res.status(500).json({ status: 'error', message: 'BOT_TOKEN не настроен' });
+            }
+
+            const telegramId = String(req.body?.telegram_id || '').trim();
+            const text = String(req.body?.text || '').trim();
+            const replyToMsgId = parseInt(String(req.body?.reply_to_message_id || ''), 10);
+            const validReplyToId = Number.isInteger(replyToMsgId) && replyToMsgId > 0 ? replyToMsgId : null;
+            const rawHistoryId = parseInt(String(req.body?.history_id || ''), 10);
+            let historyId = Number.isInteger(rawHistoryId) && rawHistoryId > 0 ? rawHistoryId : null;
+
+            if (!/^\d{5,15}$/.test(telegramId)) {
+                return res.status(400).json({ status: 'error', message: 'Некорректный Telegram ID получателя' });
+            }
+            if (!text || text.length > 3900) {
+                return res.status(400).json({ status: 'error', message: 'Текст ответа должен быть от 1 до 3900 символов' });
+            }
+
+            let origTelegramMessageId = null;
+            if (validReplyToId) {
+                const origRows = await sql`
+                    SELECT telegram_message_id, history_id
+                    FROM parent_messages
+                    WHERE id = ${validReplyToId} AND telegram_id = ${telegramId}
+                    LIMIT 1
+                `;
+                if (origRows.length > 0) {
+                    origTelegramMessageId = origRows[0].telegram_message_id;
+                    if (!historyId && origRows[0].history_id) {
+                        historyId = origRows[0].history_id;
+                    }
+                }
+            }
+
+            const outgoingText = `📩 Ответ администрации школы:\n\n${text}`;
+            let sent;
+            try {
+                if (origTelegramMessageId) {
+                    try {
+                        sent = await tgApi.sendMessage(telegramId, outgoingText, {
+                            reply_parameters: {
+                                message_id: Number(origTelegramMessageId),
+                                allow_sending_without_reply: true
+                            }
+                        });
+                    } catch {
+                        sent = await tgApi.sendMessage(telegramId, outgoingText);
+                    }
+                } else {
+                    sent = await tgApi.sendMessage(telegramId, outgoingText);
+                }
+            } catch (tgErr) {
+                const classified = classifyTelegramError(tgErr);
+                if (classified) {
+                    await updateBotStatusSingle(sql, telegramId, classified).catch(() => {});
+                    const reasonMap = {
+                        blocked: 'Родитель заблокировал бота — сообщение не доставлено.',
+                        deactivated: 'Аккаунт родителя в Telegram удалён.',
+                        not_started: 'Родитель ещё не запускал бота.'
+                    };
+                    return res.status(400).json({
+                        status: 'error',
+                        message: reasonMap[classified] || 'Не удалось доставить сообщение родителю.'
+                    });
+                }
+                console.error('Ошибка отправки ответа родителю:', tgErr);
+                return res.status(502).json({ status: 'error', message: 'Ошибка Telegram API при отправке ответа' });
+            }
+
+            await updateBotStatusSingle(sql, telegramId, 'active').catch(() => {});
+
+            const inserted = await sql`
+                INSERT INTO parent_messages (
+                    telegram_id,
+                    direction,
+                    history_id,
+                    reply_to_message_id,
+                    sender_admin_id,
+                    message_type,
+                    message_text,
+                    telegram_message_id,
+                    is_read,
+                    created_at
+                )
+                VALUES (
+                    ${telegramId},
+                    'out',
+                    ${historyId},
+                    ${validReplyToId},
+                    ${auth.userId},
+                    'text',
+                    ${text},
+                    ${sent?.message_id || null},
+                    TRUE,
+                    NOW()
+                )
+                RETURNING id, created_at
+            `;
+
+            await sql`
+                UPDATE parent_messages
+                SET is_read = TRUE
+                WHERE telegram_id = ${telegramId} AND direction = 'in' AND is_read = FALSE
+            `;
+
+            const unreadRows = await sql`
+                SELECT COUNT(*)::int AS cnt FROM parent_messages WHERE direction = 'in' AND is_read = FALSE
+            `;
+
+            return res.status(200).json({
+                status: 'success',
+                reply: {
+                    id: inserted[0].id,
+                    text,
+                    created_at: inserted[0].created_at,
+                    time: formatDateTime(inserted[0].created_at)
+                },
+                unread_count: Number(unreadRows[0]?.cnt || 0)
+            });
+        }
+
+        return res.status(400).json({ status: 'error', message: 'Неизвестное действие' });
+    } catch (error) {
+        console.error('Ошибка обработки POST /api/history:', error);
+        return res.status(500).json({ status: 'error', message: 'Ошибка сервера' });
+    }
+}
+
+export default async function handler(req, res) {
+    if (req.method === 'GET' && req.query?.view === 'file') {
+        return handleFileProxy(req, res);
+    }
+
+    const auth = authenticateRequest(req);
+    if (!auth.authenticated) return res.status(401).json({ error: 'Требуется авторизация через Telegram' });
+    if (auth.role === 'none') return res.status(403).json({ error: 'Нет доступа' });
+
+    if (req.method === 'POST') {
+        return handleInboxPost(req, res, auth);
+    }
+
+    if (req.method !== 'GET') {
+        return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    if (req.query?.view === 'inbox') {
+        return handleInboxGet(req, res, auth);
+    }
+
+    try {
+        await ensureMessageTables(sql);
+        const isAdmin = auth.role === 'admin';
+
         // 1. Получаем саму историю
         const history = await sql`
             SELECT 
                 m.id, 
                 m.sender_id, 
                 m.recipient_id, 
-                m.message_text, 
+                m.message_text,
+                m.request_reply,
                 m.timestamp,
-                (SELECT COUNT(id) FROM acknowledgments a WHERE a.history_id = m.id) as ack_count
+                (SELECT COUNT(id) FROM acknowledgments a WHERE a.history_id = m.id) as ack_count,
+                (SELECT COUNT(id) FROM parent_messages pm WHERE pm.history_id = m.id AND pm.direction = 'in') as replies_count
             FROM history m
             ORDER BY m.timestamp DESC
             LIMIT 50
@@ -45,7 +545,6 @@ export default async function handler(req, res) {
         // 2. Получаем всех родителей, чтобы сопоставить их ID с именами
         const parents = await sql`SELECT telegram_id, parent_full_name, child_full_name, school_class FROM parents`;
         const parentMap = new Map();
-        // Сохраняем в Map для мгновенного поиска по ID
         parents.forEach(p => parentMap.set(String(p.telegram_id), p));
 
         // 3. Получаем имена классных руководителей (и других отправителей) из Telegram API
@@ -65,36 +564,31 @@ export default async function handler(req, res) {
         );
 
         const formattedHistory = history.map(msg => {
-            const d = new Date(msg.timestamp);
-            const timeStr = `${d.getDate().toString().padStart(2, '0')}.${(d.getMonth() + 1).toString().padStart(2, '0')}.${d.getFullYear()} ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
-
+            const timeStr = formatDateTime(msg.timestamp);
             let targetDisplay = msg.recipient_id;
-            
-            // Логика формирования получателя под требования index.html
-            if (targetDisplay === 'all') targetDisplay = "Всем родителям";
-            else if (targetDisplay === 'sick') targetDisplay = "Всем болеющим";
-            else if (targetDisplay === 'excused') targetDisplay = "Отсутствующим (уваж.)";
-            else if (targetDisplay === 'unexcused') targetDisplay = "Отсутствующим (неуваж.)";
-            else if (targetDisplay === 'late') targetDisplay = "Опоздавшим";
+
+            if (targetDisplay === 'all') targetDisplay = 'Всем родителям';
+            else if (targetDisplay === 'sick') targetDisplay = 'Всем болеющим';
+            else if (targetDisplay === 'excused') targetDisplay = 'Отсутствующим (уваж.)';
+            else if (targetDisplay === 'unexcused') targetDisplay = 'Отсутствующим (неуваж.)';
+            else if (targetDisplay === 'late') targetDisplay = 'Опоздавшим';
             else if (!isNaN(targetDisplay)) {
-                // Если recipient_id — это цифры (Telegram ID)
                 const p = parentMap.get(String(targetDisplay));
                 if (p) {
-                    // ФОРМАТ, КОТОРЫЙ ЖДЕТ ФРОНТЕНД: Имя Родителя (реб. Имя Ребенка, Класс)
                     targetDisplay = `${p.parent_full_name} (реб. ${p.child_full_name}, ${p.school_class})`;
                 } else {
                     targetDisplay = `Удаленный профиль (ID: ${targetDisplay})`;
                 }
+            } else {
+                targetDisplay = `Класс ${targetDisplay}`;
             }
-            else targetDisplay = `Класс ${targetDisplay}`;
 
-            // Человекопонятный отправитель
-            let senderDisplay = "Неизвестно";
+            let senderDisplay = 'Неизвестно';
             const senderId = Number(msg.sender_id);
             if (ADMIN_IDS.includes(senderId)) {
-                senderDisplay = "Админ";
+                senderDisplay = 'Админ';
             } else if (DEPUTY_IDS.includes(senderId)) {
-                senderDisplay = "Замдир.";
+                senderDisplay = 'Замдир.';
             } else if (TEACHERS[senderId]) {
                 const teacherClass = TEACHERS[senderId];
                 const tgName = tgNameMap.get(senderId);
@@ -104,7 +598,7 @@ export default async function handler(req, res) {
                 senderDisplay = tgName || `Учитель (ID: ${senderId})`;
             }
 
-            return {
+            const item = {
                 id: msg.id,
                 sender: senderDisplay,
                 target: targetDisplay,
@@ -112,11 +606,16 @@ export default async function handler(req, res) {
                 time: timeStr,
                 ack_count: Number(msg.ack_count)
             };
+            if (isAdmin) {
+                item.request_reply = Boolean(msg.request_reply);
+                item.replies_count = Number(msg.replies_count || 0);
+            }
+            return item;
         });
 
         return res.status(200).json({ history: formattedHistory });
     } catch (error) {
-        console.error("Ошибка загрузки истории:", error);
-        return res.status(500).json({ error: "Ошибка БД" });
+        console.error('Ошибка загрузки истории:', error);
+        return res.status(500).json({ error: 'Ошибка БД' });
     }
 }

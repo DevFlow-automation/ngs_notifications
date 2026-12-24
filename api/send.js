@@ -6,6 +6,7 @@ import {
     ensureBotStatusColumns,
     updateBotStatusesBatch
 } from '../lib/botStatus.js';
+import { ensureMessageTables } from '../lib/messages.js';
 
 const sql = neon(process.env.DATABASE_URL);
 const bot = new Bot(process.env.BOT_TOKEN);
@@ -25,6 +26,7 @@ export default async function handler(req, res) {
 
     const { target_type, target_value } = req.body || {};
     const text = String(req.body?.text || '').trim();
+    const requestReply = auth.role === 'admin' && Boolean(req.body?.request_reply);
     const statusTargets = ['sick', 'excused', 'unexcused', 'late'];
 
     if (!text || text.length > 4096) {
@@ -86,9 +88,10 @@ export default async function handler(req, res) {
         }
 
         // 1. Создаем запись в истории сообщений (sender_id берется строго из проверенного Telegram initData)
+        await ensureMessageTables(sql);
         const msgResult = await sql`
-            INSERT INTO history (sender_id, recipient_id, message_text, timestamp)
-            VALUES (${auth.userId}, ${recipientRecordValue}, ${text}, NOW())
+            INSERT INTO history (sender_id, recipient_id, message_text, request_reply, timestamp)
+            VALUES (${auth.userId}, ${recipientRecordValue}, ${text}, ${requestReply}, NOW())
             RETURNING id
         `;
         const newMsgId = msgResult[0].id;
@@ -97,8 +100,12 @@ export default async function handler(req, res) {
         let failedCount = 0;
         const unreachableIds = [];
         const statusByTgId = new Map();
+        const actionRow = [{ text: "Ознакомлен ✅", callback_data: `ack_${newMsgId}` }];
+        if (requestReply) {
+            actionRow.push({ text: "💬 Ответить", callback_data: `reply_${newMsgId}` });
+        }
         const replyMarkup = {
-            inline_keyboard: [[{ text: "Ознакомлен ✅", callback_data: `ack_${newMsgId}` }]]
+            inline_keyboard: [actionRow]
         };
 
         // 2. Делаем рассылку пачками (до 25 сообщений/сек — в пределах лимита Telegram 30 msg/sec)

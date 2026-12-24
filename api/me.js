@@ -1,6 +1,10 @@
+import { neon } from '@neondatabase/serverless';
 import { authenticateRequest, createExportToken } from '../lib/auth.js';
+import { ensureMessageTables } from '../lib/messages.js';
 
-export default function handler(req, res) {
+const sql = process.env.DATABASE_URL ? neon(process.env.DATABASE_URL) : null;
+
+export default async function handler(req, res) {
     if (req.method !== 'GET') return res.status(405).json({ error: 'Method Not Allowed' });
 
     const auth = authenticateRequest(req);
@@ -15,6 +19,21 @@ export default function handler(req, res) {
 
     if (auth.role === 'admin' || auth.role === 'deputy') {
         response.export_token = createExportToken(auth.userId);
+    }
+
+    if (auth.role === 'admin' && sql) {
+        try {
+            await ensureMessageTables(sql);
+            const rows = await sql`
+                SELECT COUNT(*)::int AS cnt
+                FROM parent_messages
+                WHERE direction = 'in' AND is_read = FALSE
+            `;
+            response.unread_messages = Number(rows[0]?.cnt || 0);
+        } catch (err) {
+            console.error('Ошибка подсчёта непрочитанных сообщений в /api/me:', err);
+            response.unread_messages = 0;
+        }
     }
 
     return res.status(200).json(response);

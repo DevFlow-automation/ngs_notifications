@@ -93,9 +93,13 @@
         </header>
         
         <!-- Навигация (Tabs) -->
-        <nav class="flex space-x-1 bg-slate-200/60 p-1.5 rounded-xl w-fit mb-6" id="top_nav">
+        <nav class="flex flex-wrap gap-1 bg-slate-200/60 p-1.5 rounded-xl w-fit mb-6" id="top_nav">
             <button id="btn_send" onclick="switchTab('send')" class="tab-btn px-5 py-2.5 rounded-lg font-semibold text-sm bg-white text-primary shadow-sm ring-1 ring-slate-900/5 transition-all duration-200 flex items-center gap-2">
                 <i class="ph ph-paper-plane-right text-lg"></i> Рассылка
+            </button>
+            <button id="btn_inbox" onclick="switchTab('inbox')" class="hidden tab-btn px-5 py-2.5 rounded-lg font-medium text-sm text-slate-600 hover:text-slate-900 hover:bg-slate-200/50 transition-all duration-200 flex items-center gap-2">
+                <i class="ph ph-chats-circle text-lg"></i> Ответы
+                <span id="inbox_unread_badge" class="hidden min-w-[1.25rem] h-5 px-1.5 inline-flex items-center justify-center rounded-full bg-rose-500 text-white text-[11px] font-bold leading-none">0</span>
             </button>
             <button id="btn_history" onclick="switchTab('history')" class="tab-btn px-5 py-2.5 rounded-lg font-medium text-sm text-slate-600 hover:text-slate-900 hover:bg-slate-200/50 transition-all duration-200 flex items-center gap-2">
                 <i class="ph ph-clock-counter-clockwise text-lg"></i> История
@@ -163,6 +167,15 @@
                             </select>
                         </label>
                         <textarea id="message" class="w-full h-32 p-4 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder-slate-400 resize-y focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors leading-relaxed" placeholder="Введите текст, который получат родители..."></textarea>
+
+                        <!-- Опция запроса ответа (только для администратора) -->
+                        <label id="request_reply_wrap" class="hidden mt-4 flex items-start gap-3 p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-100 cursor-pointer select-none hover:bg-indigo-50 transition-colors">
+                            <input type="checkbox" id="request_reply" class="mt-0.5 h-4 w-4 rounded border-slate-300 text-primary focus:ring-primary cursor-pointer">
+                            <div class="text-sm">
+                                <span class="font-semibold text-slate-800 block">Запросить ответ от родителей</span>
+                                <span class="text-xs text-slate-500">Под рассылкой появится кнопка «💬 Ответить», чтобы группировать ответы родителей по этой рассылке во вкладке «Ответы».</span>
+                            </div>
+                        </label>
                     </div>
                 </div>
                 
@@ -171,6 +184,58 @@
                     <button onclick="sendMessage()" class="w-full sm:w-auto bg-primary hover:bg-primaryHover text-white px-8 py-3 rounded-xl font-semibold shadow-sm shadow-primary/30 transition-all flex items-center justify-center gap-2">
                         <i class="ph-fill ph-paper-plane-tilt text-lg"></i> Отправить оповещение
                     </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- КОНТЕНТ: ОТВЕТЫ РОДИТЕЛЕЙ (только для администратора) -->
+        <div id="tab_inbox" class="hidden">
+            <div class="bg-white rounded-2xl shadow-sm ring-1 ring-slate-900/5 overflow-hidden">
+                <!-- Верхняя панель -->
+                <div class="p-4 md:p-5 border-b border-slate-100 bg-slate-50/60 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div>
+                        <h2 class="text-base font-semibold text-slate-900 flex items-center gap-2">
+                            <i class="ph-fill ph-chats-circle text-primary text-lg"></i>
+                            Ответы и сообщения родителей
+                        </h2>
+                        <p id="inbox_summary" class="text-xs font-medium text-slate-500 mt-0.5">Загрузка...</p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" onclick="loadInbox()" class="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold py-2 px-3 rounded-lg shadow-sm ring-1 ring-slate-200 transition-all">
+                            <i class="ph ph-arrows-clockwise text-sm"></i> Обновить
+                        </button>
+                        <button type="button" id="btn_mark_all_read" onclick="markAllInboxRead()" class="hidden inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold py-2 px-3 rounded-lg shadow-sm ring-1 ring-slate-200 transition-all">
+                            <i class="ph ph-checks text-sm text-primary"></i> Прочитать все
+                        </button>
+                        <a id="btn_export_inbox" href="#" target="_blank" class="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold py-2 px-3.5 rounded-lg shadow-sm transition-all">
+                            <i class="ph ph-file-xls text-sm"></i> Экспорт ответов
+                        </a>
+                    </div>
+                </div>
+
+                <!-- Фильтры -->
+                <div class="p-4 border-b border-slate-100 bg-white space-y-3">
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        <div class="relative">
+                            <i class="ph ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                            <input type="text" id="inbox_search" oninput="renderInbox()" placeholder="Поиск: ребёнок, родитель, телефон, текст..." class="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors">
+                        </div>
+                        <select id="inbox_broadcast_filter" onchange="renderInbox()" class="w-full py-2 pl-3 pr-9 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary">
+                            <option value="all">Все рассылки и прямые сообщения</option>
+                            <option value="none">Без привязки к рассылке (прямые)</option>
+                        </select>
+                        <select id="inbox_class_filter" onchange="renderInbox()" class="w-full py-2 pl-3 pr-9 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary">
+                            <option value="all">Все классы</option>
+                        </select>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5" id="inbox_status_filters"></div>
+                </div>
+
+                <!-- Список сообщений -->
+                <div id="inbox_list" class="divide-y divide-slate-100">
+                    <div class="text-center py-12 text-slate-400 font-medium text-sm">
+                        <i class="ph ph-spinner-gap animate-spin text-3xl mb-2 block mx-auto"></i> Загрузка ответов...
+                    </div>
                 </div>
             </div>
         </div>
@@ -248,6 +313,34 @@
             </div>
         </div>
 
+    </div>
+
+    <!-- МОДАЛЬНОЕ ОКНО ДИАЛОГА И ОТВЕТА РОДИТЕЛЮ -->
+    <div id="reply_modal" onclick="if (event.target === this) closeReplyModal()" class="fixed inset-0 bg-slate-900/40 backdrop-blur-sm hidden flex-col justify-center items-center z-50 p-3 md:p-4 opacity-0 transition-opacity duration-300">
+        <div class="bg-white rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden transform scale-95 transition-transform duration-300" id="reply_modal_content">
+            <div class="px-5 py-4 border-b border-slate-100 flex justify-between items-start gap-3 bg-slate-50">
+                <div class="min-w-0">
+                    <div id="reply_modal_children" class="flex flex-wrap items-center gap-1.5 mb-1"></div>
+                    <p id="reply_modal_parent_info" class="text-xs text-slate-500 truncate"></p>
+                </div>
+                <button onclick="closeReplyModal()" class="text-slate-400 hover:text-slate-600 transition-colors p-1 shrink-0"><i class="ph ph-x text-xl"></i></button>
+            </div>
+            <div id="reply_thread_list" class="p-4 md:p-5 space-y-3 overflow-y-auto flex-1 bg-slate-50/40 min-h-[200px]">
+                <div class="text-center py-8 text-slate-400 text-sm">Загрузка переписки...</div>
+            </div>
+            <div class="p-4 bg-white border-t border-slate-100 space-y-2.5">
+                <textarea id="reply_input" rows="3" onkeydown="if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') submitAdminReply()" class="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder-slate-400 resize-y focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary" placeholder="Напишите ответ родителю (отправится от имени бота)..."></textarea>
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span id="reply_status" class="text-xs font-medium text-slate-500"></span>
+                    <div class="flex items-center justify-end gap-2">
+                        <button type="button" onclick="closeReplyModal()" class="px-4 py-2 bg-white border border-slate-200 text-slate-700 rounded-xl font-medium hover:bg-slate-50 transition-colors text-xs">Закрыть</button>
+                        <button type="button" id="btn_send_reply" onclick="submitAdminReply()" class="px-5 py-2 bg-primary hover:bg-primaryHover disabled:opacity-60 text-white rounded-xl font-semibold shadow-sm shadow-primary/30 transition-all text-xs inline-flex items-center gap-1.5">
+                            <i class="ph-fill ph-paper-plane-tilt"></i> Отправить родителю
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
     </div>
 
     <!-- МОДАЛЬНОЕ ОКНО РЕДАКТИРОВАНИЯ -->
@@ -350,6 +443,11 @@
         let isCreatingNew = false;
         let currentDbData = [];
         let botStatusFilter = 'all';
+        let exportToken = '';
+        let inboxData = { messages: [], unread_count: 0, total_incoming: 0, classes: [], broadcasts: [] };
+        let inboxStatusFilter = 'all';
+        let pendingInboxBroadcastFilter = null;
+        let activeReplyContext = null;
 
         const botStatusMeta = {
             active: { label: 'Активен', icon: 'ph-check-circle', cls: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20' },
@@ -383,11 +481,16 @@
                 }
 
                 if (data.export_token) {
-                    document.getElementById('btn_export').href = `/api/export?token=${encodeURIComponent(data.export_token)}`;
+                    exportToken = data.export_token;
+                    document.getElementById('btn_export').href = `/api/export?token=${encodeURIComponent(exportToken)}`;
                 }
 
                 if (userRole === 'admin') {
                     document.getElementById('admin_bot_status_bar').classList.remove('hidden');
+                    document.getElementById('btn_inbox').classList.remove('hidden');
+                    document.getElementById('request_reply_wrap').classList.remove('hidden');
+                    updateUnreadBadge(Number(data.unread_messages || 0));
+                    updateInboxExportLink();
                 }
 
                 if (userRole === 'teacher') {
@@ -413,7 +516,8 @@
         }
 
         function switchTab(tabId) {
-            const tabs = ['send', 'history', 'db'];
+            if (tabId === 'inbox' && userRole !== 'admin') return;
+            const tabs = userRole === 'admin' ? ['send', 'inbox', 'history', 'db'] : ['send', 'history', 'db'];
             const activeClass = "tab-btn px-5 py-2.5 rounded-lg font-semibold text-sm bg-white text-primary shadow-sm ring-1 ring-slate-900/5 transition-all duration-200 flex items-center gap-2";
             const inactiveClass = "tab-btn px-5 py-2.5 rounded-lg font-medium text-sm text-slate-600 hover:text-slate-900 hover:bg-slate-200/50 transition-all duration-200 flex items-center gap-2";
 
@@ -425,8 +529,504 @@
             document.getElementById(`tab_${tabId}`).classList.remove('hidden');
             document.getElementById(`btn_${tabId}`).className = activeClass;
 
+            if (tabId === 'inbox') loadInbox();
             if (tabId === 'history') loadHistory();
             if (tabId === 'db') loadDb();
+        }
+
+        function updateUnreadBadge(count) {
+            const badge = document.getElementById('inbox_unread_badge');
+            if (!badge) return;
+            const n = Number(count || 0);
+            if (n > 0) {
+                badge.textContent = n > 99 ? '99+' : String(n);
+                badge.classList.remove('hidden');
+            } else {
+                badge.classList.add('hidden');
+            }
+        }
+
+        function openInboxForBroadcast(historyId) {
+            if (userRole !== 'admin') return;
+            pendingInboxBroadcastFilter = String(historyId);
+            switchTab('inbox');
+        }
+
+        function buildFileUrl(messageId, download = false) {
+            const params = new URLSearchParams({ view: 'file', message_id: String(messageId) });
+            if (exportToken) params.set('token', exportToken);
+            if (download) params.set('download', '1');
+            return `/api/history?${params.toString()}`;
+        }
+
+        function updateInboxExportLink() {
+            const link = document.getElementById('btn_export_inbox');
+            if (!link || !exportToken) return;
+            const params = new URLSearchParams({ token: exportToken, scope: 'messages' });
+            const histVal = document.getElementById('inbox_broadcast_filter')?.value || 'all';
+            const classVal = document.getElementById('inbox_class_filter')?.value || 'all';
+            const searchVal = (document.getElementById('inbox_search')?.value || '').trim();
+            if (histVal && histVal !== 'all') params.set('history_id', histVal);
+            if (classVal && classVal !== 'all') params.set('school_class', classVal);
+            if (inboxStatusFilter && inboxStatusFilter !== 'all') params.set('status', inboxStatusFilter);
+            if (searchVal) params.set('q', searchVal);
+            link.href = `/api/export?${params.toString()}`;
+        }
+
+        function renderAttachmentHtml(msg, compact = false) {
+            if (!msg.has_file) return '';
+            const safeName = escapeHtml(msg.file_name || msg.message_type_label || 'Файл');
+            const viewUrl = buildFileUrl(msg.id, false);
+            const downloadUrl = buildFileUrl(msg.id, true);
+            const mime = String(msg.mime_type || '').toLowerCase();
+
+            if (msg.message_type === 'photo' || mime.startsWith('image/')) {
+                const maxH = compact ? 'max-h-44' : 'max-h-60';
+                return `
+                    <div class="mt-2">
+                        <a href="${viewUrl}" target="_blank" rel="noopener" class="inline-block group relative overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
+                            <img src="${viewUrl}" alt="${safeName}" loading="lazy" class="${maxH} max-w-full object-contain block">
+                        </a>
+                        <div class="mt-1">
+                            <a href="${downloadUrl}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline">
+                                <i class="ph ph-download-simple"></i> Скачать фото
+                            </a>
+                        </div>
+                    </div>
+                `;
+            }
+
+            if (msg.message_type === 'voice' || msg.message_type === 'audio' || mime.startsWith('audio/')) {
+                return `
+                    <div class="mt-2 flex flex-col gap-1.5 max-w-sm">
+                        <audio controls preload="none" src="${viewUrl}" class="w-full h-9"></audio>
+                        <a href="${downloadUrl}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline">
+                            <i class="ph ph-download-simple"></i> ${safeName}
+                        </a>
+                    </div>
+                `;
+            }
+
+            const icon = msg.message_type === 'video' || msg.message_type === 'video_note'
+                ? 'ph-video-camera'
+                : 'ph-file-text';
+            return `
+                <div class="mt-2">
+                    <a href="${downloadUrl}" target="_blank" rel="noopener" class="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/70 text-slate-800 text-xs font-medium transition-colors border border-slate-200">
+                        <i class="ph-fill ${icon} text-primary text-base shrink-0"></i>
+                        <span class="truncate max-w-[240px]">${safeName}</span>
+                        <i class="ph ph-download-simple text-slate-500 shrink-0"></i>
+                    </a>
+                </div>
+            `;
+        }
+
+        function setInboxStatusFilter(key) {
+            inboxStatusFilter = key;
+            renderInbox();
+        }
+
+        async function loadInbox() {
+            if (userRole !== 'admin') return;
+            const listEl = document.getElementById('inbox_list');
+            listEl.innerHTML = '<div class="text-center py-12 text-slate-400 font-medium text-sm"><i class="ph ph-spinner-gap animate-spin text-3xl mb-2 block mx-auto"></i> Загрузка ответов...</div>';
+            try {
+                const response = await fetch('/api/history?view=inbox', { headers: apiHeaders() });
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.error || 'Ошибка загрузки');
+                inboxData = {
+                    messages: data.messages || [],
+                    unread_count: Number(data.unread_count || 0),
+                    total_incoming: Number(data.total_incoming || 0),
+                    classes: data.classes || [],
+                    broadcasts: data.broadcasts || []
+                };
+
+                updateUnreadBadge(inboxData.unread_count);
+
+                // Заполняем фильтр рассылок
+                const bSelect = document.getElementById('inbox_broadcast_filter');
+                const prevBroadcast = pendingInboxBroadcastFilter || bSelect.value || 'all';
+                pendingInboxBroadcastFilter = null;
+                bSelect.innerHTML = '<option value="all">Все рассылки и прямые сообщения</option><option value="none">Без привязки к рассылке (прямые)</option>';
+                inboxData.broadcasts.forEach(b => {
+                    const opt = new Option(`#${b.id} (${b.time}) — ${b.snippet} [${b.replies_count} отв.]`, String(b.id));
+                    bSelect.appendChild(opt);
+                });
+                if ([...bSelect.options].some(o => o.value === prevBroadcast)) {
+                    bSelect.value = prevBroadcast;
+                }
+
+                // Заполняем фильтр классов
+                const cSelect = document.getElementById('inbox_class_filter');
+                const prevClass = cSelect.value || 'all';
+                cSelect.innerHTML = '<option value="all">Все классы</option>';
+                inboxData.classes.forEach(cls => {
+                    cSelect.appendChild(new Option(`Класс ${cls}`, cls));
+                });
+                if (inboxData.messages.some(m => !m.registered)) {
+                    cSelect.appendChild(new Option('Не зарегистрированы в базе', 'unregistered'));
+                }
+                if ([...cSelect.options].some(o => o.value === prevClass)) {
+                    cSelect.value = prevClass;
+                }
+
+                renderInbox();
+            } catch (error) {
+                console.error(error);
+                listEl.innerHTML = '<div class="text-center py-12 text-rose-500 font-medium text-sm">Ошибка загрузки ответов родителей</div>';
+            }
+        }
+
+        function renderInbox() {
+            const messages = inboxData.messages || [];
+            const broadcastVal = document.getElementById('inbox_broadcast_filter')?.value || 'all';
+            const classVal = document.getElementById('inbox_class_filter')?.value || 'all';
+            const query = (document.getElementById('inbox_search')?.value || '').trim().toLowerCase();
+
+            // Счётчики по статусам (до применения статус-фильтра, но с учётом остальных фильтров)
+            const baseFiltered = messages.filter(m => {
+                if (broadcastVal === 'none' && m.history_id != null) return false;
+                if (broadcastVal !== 'all' && broadcastVal !== 'none' && String(m.history_id || '') !== broadcastVal) return false;
+                if (classVal === 'unregistered' && m.registered) return false;
+                if (classVal !== 'all' && classVal !== 'unregistered' && !(m.classes || []).includes(classVal)) return false;
+                if (query) {
+                    const childrenStr = (m.children || []).map(c => `${c.child_full_name} ${c.school_class}`).join(' ');
+                    const hay = `${childrenStr} ${m.parent_full_name} ${m.phone} ${m.telegram_id} ${m.sender_tg_name} ${m.sender_tg_username} ${m.message_text} ${m.file_name || ''} ${m.history_snippet || ''}`.toLowerCase();
+                    if (!hay.includes(query)) return false;
+                }
+                return true;
+            });
+
+            const counts = {
+                all: baseFiltered.length,
+                unread: baseFiltered.filter(m => !m.is_read).length,
+                unanswered: baseFiltered.filter(m => !m.answered).length,
+                answered: baseFiltered.filter(m => m.answered).length
+            };
+
+            const pillsEl = document.getElementById('inbox_status_filters');
+            const pills = [
+                { key: 'all', label: 'Все', count: counts.all, activeCls: 'bg-slate-900 text-white', idleCls: 'bg-slate-100 text-slate-700 hover:bg-slate-200' },
+                { key: 'unread', label: 'Новые', count: counts.unread, activeCls: 'bg-rose-600 text-white', idleCls: 'bg-rose-50 text-rose-700 hover:bg-rose-100' },
+                { key: 'unanswered', label: 'Без ответа', count: counts.unanswered, activeCls: 'bg-amber-600 text-white', idleCls: 'bg-amber-50 text-amber-800 hover:bg-amber-100' },
+                { key: 'answered', label: 'Отвечено', count: counts.answered, activeCls: 'bg-emerald-600 text-white', idleCls: 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100' }
+            ];
+            pillsEl.innerHTML = pills.map(p => {
+                const isActive = inboxStatusFilter === p.key;
+                return `<button type="button" onclick="setInboxStatusFilter('${p.key}')" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${isActive ? p.activeCls : p.idleCls}">
+                    <span>${p.label}</span>
+                    <span class="px-1.5 py-0.5 rounded-full text-[11px] ${isActive ? 'bg-white/20 text-white' : 'bg-white/80 text-slate-700'}">${p.count}</span>
+                </button>`;
+            }).join('');
+
+            const filtered = baseFiltered.filter(m => {
+                if (inboxStatusFilter === 'unread') return !m.is_read;
+                if (inboxStatusFilter === 'unanswered') return !m.answered;
+                if (inboxStatusFilter === 'answered') return m.answered;
+                return true;
+            });
+
+            const summaryEl = document.getElementById('inbox_summary');
+            if (summaryEl) {
+                summaryEl.textContent = `Показано: ${filtered.length} из ${inboxData.total_incoming} • Новых: ${inboxData.unread_count}`;
+            }
+
+            const markAllBtn = document.getElementById('btn_mark_all_read');
+            if (markAllBtn) {
+                markAllBtn.classList.toggle('hidden', inboxData.unread_count <= 0);
+            }
+
+            updateInboxExportLink();
+
+            const listEl = document.getElementById('inbox_list');
+            if (filtered.length === 0) {
+                listEl.innerHTML = `
+                    <div class="text-center py-14 px-4">
+                        <i class="ph ph-chat-teardrop-dots text-4xl text-slate-300 mb-2 block"></i>
+                        <p class="text-sm font-semibold text-slate-600">Сообщений пока нет</p>
+                        <p class="text-xs text-slate-400 mt-1">Когда родители напишут в бот или нажмут «💬 Ответить» под рассылкой, их сообщения появятся здесь.</p>
+                    </div>
+                `;
+                return;
+            }
+
+            listEl.innerHTML = filtered.map(msg => {
+                const childrenHtml = msg.registered && msg.children.length > 0
+                    ? msg.children.map(c => `
+                        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-900 ring-1 ring-indigo-200/70 text-xs font-semibold">
+                            <i class="ph-fill ph-student text-primary"></i>
+                            <span>${escapeHtml(c.child_full_name)}</span>
+                            <span class="px-1.5 py-0.5 rounded bg-white text-indigo-700 text-[11px] font-bold">${escapeHtml(c.school_class)}</span>
+                        </span>
+                    `).join('')
+                    : `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 ring-1 ring-amber-200 text-xs font-semibold">
+                        <i class="ph-fill ph-warning-circle"></i> Не зарегистрирован в базе родителей
+                    </span>`;
+
+                const statusBadge = msg.answered
+                    ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/20 text-[11px] font-semibold"><i class="ph-fill ph-check-circle"></i> Отвечено</span>`
+                    : (!msg.is_read
+                        ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 ring-1 ring-rose-600/20 text-[11px] font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span> Новое</span>`
+                        : `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-medium">Прочитано</span>`);
+
+                const broadcastTag = msg.history_id
+                    ? `<div class="mt-2 inline-flex items-center gap-1.5 max-w-full px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-xs">
+                        <i class="ph ph-megaphone-simple text-primary shrink-0"></i>
+                        <span class="truncate">Ответ на рассылку #${Number(msg.history_id)}${msg.history_snippet ? `: «${escapeHtml(msg.history_snippet)}»` : ''}</span>
+                    </div>`
+                    : '';
+
+                const textHtml = msg.message_text
+                    ? `<p class="mt-2.5 text-sm text-slate-800 whitespace-pre-wrap break-words leading-relaxed">${escapeHtml(msg.message_text)}</p>`
+                    : (!msg.has_file ? `<p class="mt-2.5 text-xs italic text-slate-400">[${escapeHtml(msg.message_type_label)}]</p>` : '');
+
+                const attachmentHtml = renderAttachmentHtml(msg, false);
+
+                const repliesHtml = (msg.admin_replies || []).length > 0
+                    ? `<div class="mt-3 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/70 space-y-2">
+                        ${msg.admin_replies.map(r => `
+                            <div>
+                                <div class="flex items-center justify-between gap-2 text-[11px] font-semibold text-emerald-800 mb-0.5">
+                                    <span class="inline-flex items-center gap-1"><i class="ph-fill ph-arrow-bend-up-left"></i> Ответ администратора</span>
+                                    <span class="text-emerald-700/80 font-normal">${escapeHtml(r.time)}</span>
+                                </div>
+                                <p class="text-xs text-slate-800 whitespace-pre-wrap break-words">${escapeHtml(r.text)}</p>
+                            </div>
+                        `).join('')}
+                    </div>`
+                    : '';
+
+                const tgUserTag = msg.sender_tg_username ? ` · @${escapeHtml(msg.sender_tg_username)}` : '';
+                const phoneTag = msg.phone ? ` · <a href="tel:${escapeHtml(msg.phone)}" class="text-slate-600 hover:text-primary underline decoration-dotted">${escapeHtml(msg.phone)}</a>` : '';
+
+                const cardBg = !msg.is_read ? 'bg-indigo-50/25' : 'bg-white';
+
+                return `
+                    <div class="p-4 md:p-5 ${cardBg} hover:bg-slate-50/80 transition-colors">
+                        <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                            <div class="space-y-1.5 min-w-0">
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    ${childrenHtml}
+                                </div>
+                                <div class="text-xs text-slate-500 flex flex-wrap items-center gap-x-1 gap-y-0.5">
+                                    <i class="ph-fill ph-user text-slate-400"></i>
+                                    <span class="font-medium text-slate-700">${escapeHtml(msg.parent_full_name)}</span>
+                                    ${phoneTag}
+                                    ${tgUserTag}
+                                    <span class="text-slate-400 font-mono text-[11px]">· ID ${escapeHtml(msg.telegram_id)}</span>
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-2 shrink-0 self-start">
+                                ${statusBadge}
+                                <span class="text-xs text-slate-400 whitespace-nowrap">${escapeHtml(msg.time)}</span>
+                            </div>
+                        </div>
+
+                        ${broadcastTag}
+                        ${textHtml}
+                        ${attachmentHtml}
+                        ${repliesHtml}
+
+                        <div class="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                            <div class="text-[11px] text-slate-400">
+                                Тип: <span class="font-medium text-slate-500">${escapeHtml(msg.message_type_label)}</span>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                ${!msg.is_read ? `
+                                    <button type="button" onclick="markMessageRead(${Number(msg.id)})" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-600 text-xs font-medium ring-1 ring-slate-200 transition-colors">
+                                        <i class="ph ph-check"></i> Прочитано
+                                    </button>
+                                ` : ''}
+                                <button type="button" onclick="openReplyModal(${Number(msg.id)})" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-primary hover:bg-primaryHover text-white text-xs font-semibold shadow-sm shadow-primary/20 transition-all">
+                                    <i class="ph-fill ph-arrow-bend-up-left"></i> ${msg.answered ? 'Диалог / Ещё ответить' : 'Ответить'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        async function markMessageRead(messageId) {
+            try {
+                const res = await fetch('/api/history', {
+                    method: 'POST',
+                    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({ action: 'mark_read', message_id: messageId })
+                });
+                const data = await res.json();
+                if (data.status === 'success') {
+                    const item = (inboxData.messages || []).find(m => m.id === messageId);
+                    if (item) item.is_read = true;
+                    inboxData.unread_count = Number(data.unread_count || 0);
+                    updateUnreadBadge(inboxData.unread_count);
+                    renderInbox();
+                }
+            } catch (e) { console.error(e); }
+        }
+
+        async function markAllInboxRead() {
+            try {
+                const res = await fetch('/api/history', {
+                    method: 'POST',
+                    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({ action: 'mark_read', all: true })
+                });
+                const data = await res.json();
+                if (data.status === 'success') {
+                    (inboxData.messages || []).forEach(m => { m.is_read = true; });
+                    inboxData.unread_count = 0;
+                    updateUnreadBadge(0);
+                    renderInbox();
+                }
+            } catch (e) { console.error(e); }
+        }
+
+        async function openReplyModal(messageId) {
+            const msg = (inboxData.messages || []).find(m => m.id === messageId);
+            if (!msg) return;
+
+            activeReplyContext = {
+                telegram_id: msg.telegram_id,
+                reply_to_message_id: msg.id,
+                history_id: msg.history_id || null
+            };
+
+            const modal = document.getElementById('reply_modal');
+            const content = document.getElementById('reply_modal_content');
+            const childrenWrap = document.getElementById('reply_modal_children');
+            const parentInfo = document.getElementById('reply_modal_parent_info');
+            const threadEl = document.getElementById('reply_thread_list');
+            const inputEl = document.getElementById('reply_input');
+            const statusEl = document.getElementById('reply_status');
+
+            childrenWrap.innerHTML = msg.registered && msg.children.length > 0
+                ? msg.children.map(c => `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-900 ring-1 ring-indigo-200 text-xs font-semibold"><i class="ph-fill ph-student text-primary"></i> ${escapeHtml(c.child_full_name)} <span class="font-bold text-primary">(${escapeHtml(c.school_class)})</span></span>`).join('')
+                : `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 text-xs font-semibold">Не зарегистрирован в базе</span>`;
+
+            parentInfo.textContent = `${msg.parent_full_name}${msg.phone ? ' • ' + msg.phone : ''} • TG ID: ${msg.telegram_id}`;
+            inputEl.value = '';
+            statusEl.textContent = '';
+            statusEl.className = 'text-xs font-medium text-slate-500';
+            threadEl.innerHTML = '<div class="text-center py-8 text-slate-400 text-sm"><i class="ph ph-spinner-gap animate-spin text-2xl block mx-auto mb-1"></i> Загрузка переписки...</div>';
+
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            requestAnimationFrame(() => {
+                modal.classList.remove('opacity-0');
+                content.classList.remove('scale-95');
+                content.classList.add('scale-100');
+            });
+
+            if (!msg.is_read) {
+                markMessageRead(msg.id);
+            }
+
+            await loadReplyThread(msg.telegram_id);
+            inputEl.focus();
+        }
+
+        async function loadReplyThread(telegramId) {
+            const threadEl = document.getElementById('reply_thread_list');
+            try {
+                const res = await fetch(`/api/history?view=inbox&telegram_id=${encodeURIComponent(telegramId)}`, { headers: apiHeaders() });
+                const data = await res.json();
+                const msgs = data.messages || [];
+                if (msgs.length === 0) {
+                    threadEl.innerHTML = '<div class="text-center py-8 text-slate-400 text-xs">Переписка пуста</div>';
+                    return;
+                }
+                threadEl.innerHTML = msgs.map(m => {
+                    const isOut = m.direction === 'out';
+                    const bubbleCls = isOut
+                        ? 'ml-auto bg-primary text-white rounded-2xl rounded-br-sm'
+                        : 'mr-auto bg-white text-slate-800 ring-1 ring-slate-200 rounded-2xl rounded-bl-sm';
+                    const metaCls = isOut ? 'text-indigo-100' : 'text-slate-400';
+                    const histBadge = !isOut && m.history_id
+                        ? `<div class="text-[11px] text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded mb-1.5 inline-block max-w-full truncate">📢 Рассылка #${Number(m.history_id)}${m.history_snippet ? `: «${escapeHtml(m.history_snippet)}»` : ''}</div>`
+                        : '';
+                    const textHtml = m.message_text
+                        ? `<div class="text-sm whitespace-pre-wrap break-words leading-relaxed">${escapeHtml(m.message_text)}</div>`
+                        : '';
+                    const fileHtml = !isOut ? renderAttachmentHtml(m, true) : '';
+
+                    return `
+                        <div class="max-w-[88%] ${bubbleCls} px-3.5 py-2.5 shadow-sm">
+                            ${histBadge}
+                            ${textHtml}
+                            ${fileHtml}
+                            <div class="text-[10px] ${metaCls} mt-1 text-right">${isOut ? 'Админ • ' : ''}${escapeHtml(m.time)}</div>
+                        </div>
+                    `;
+                }).join('');
+                threadEl.scrollTop = threadEl.scrollHeight;
+            } catch (e) {
+                console.error(e);
+                threadEl.innerHTML = '<div class="text-center py-8 text-rose-500 text-xs">Не удалось загрузить историю переписки</div>';
+            }
+        }
+
+        function closeReplyModal() {
+            const modal = document.getElementById('reply_modal');
+            const content = document.getElementById('reply_modal_content');
+            modal.classList.add('opacity-0');
+            content.classList.remove('scale-100');
+            content.classList.add('scale-95');
+            setTimeout(() => {
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+                activeReplyContext = null;
+            }, 300);
+        }
+
+        async function submitAdminReply() {
+            if (!activeReplyContext) return;
+            const inputEl = document.getElementById('reply_input');
+            const btn = document.getElementById('btn_send_reply');
+            const statusEl = document.getElementById('reply_status');
+            const text = inputEl.value.trim();
+
+            if (!text) {
+                statusEl.className = 'text-xs font-medium text-rose-600';
+                statusEl.textContent = 'Введите текст ответа';
+                return;
+            }
+
+            btn.disabled = true;
+            statusEl.className = 'text-xs font-medium text-primary';
+            statusEl.textContent = 'Отправка в Telegram...';
+
+            try {
+                const res = await fetch('/api/history', {
+                    method: 'POST',
+                    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({
+                        action: 'reply',
+                        telegram_id: activeReplyContext.telegram_id,
+                        reply_to_message_id: activeReplyContext.reply_to_message_id,
+                        history_id: activeReplyContext.history_id,
+                        text
+                    })
+                });
+                const data = await res.json();
+                if (data.status === 'success') {
+                    inputEl.value = '';
+                    statusEl.className = 'text-xs font-medium text-emerald-600';
+                    statusEl.textContent = 'Ответ отправлен родителю!';
+                    updateUnreadBadge(Number(data.unread_count || 0));
+                    await loadReplyThread(activeReplyContext.telegram_id);
+                    await loadInbox();
+                } else {
+                    statusEl.className = 'text-xs font-medium text-rose-600';
+                    statusEl.textContent = data.message || 'Не удалось отправить ответ';
+                }
+            } catch (e) {
+                statusEl.className = 'text-xs font-medium text-rose-600';
+                statusEl.textContent = 'Ошибка сети при отправке';
+            } finally {
+                btn.disabled = false;
+            }
         }
 
         function applyTemplate() {
@@ -466,6 +1066,9 @@
                     const safeText = escapeHtml(item.text || '');
                     const safeTime = escapeHtml(item.time || '').replace(' ', '<br>');
                     const safeAck = Number(item.ack_count || 0);
+                    const repliesBadge = (userRole === 'admin' && (Number(item.replies_count || 0) > 0 || item.request_reply))
+                        ? `<button type="button" onclick="openInboxForBroadcast(${Number(item.id)})" title="Посмотреть ответы родителей на эту рассылку" class="ml-1.5 inline-flex items-center gap-1 px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 ring-1 ring-indigo-600/20 rounded-full text-xs font-bold transition-colors"><i class="ph-fill ph-chat-circle-dots"></i> ${Number(item.replies_count || 0)}</button>`
+                        : '';
 
                     let targetBadge = "";
                     if (rawTarget === "Всем родителям") targetBadge = `<span class="bg-primary/10 text-primary text-xs px-2 py-0.5 rounded-full font-medium ml-2">Масс</span>`;
@@ -478,10 +1081,10 @@
                         <td class="font-medium text-slate-700">${safeSender}</td>
                         <td class="font-medium text-slate-900 flex items-center">${safeTarget} ${targetBadge}</td>
                         <td><div class="text-truncate relative cursor-default" title="${safeText}">${safeText}</div></td>
-                        <td class="text-center">
+                        <td class="text-center whitespace-nowrap">
                             <span class="inline-flex items-center justify-center min-w-[2rem] px-2 py-1 bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/20 rounded-full text-xs font-bold">
                                 ${safeAck}
-                            </span>
+                            </span>${repliesBadge}
                         </td>
                         <td class="text-right text-slate-500 text-xs">${safeTime}</td>
                     `;
@@ -937,13 +1540,14 @@
             const text = document.getElementById('message').value.trim();
             if (!text) return showStatus('Введите текст сообщения!', 'text-rose-500');
 
+            const requestReply = userRole === 'admin' && Boolean(document.getElementById('request_reply')?.checked);
             if (targetType === 'all' && !confirm('Отправить ВСЕМ родителям школы?')) return;
 
             showStatus('<i class="ph ph-spinner animate-spin"></i> Отправка...', 'text-primary');
             try {
                 const response = await fetch('/api/send', {
                     method: 'POST', headers: apiHeaders({ 'Content-Type': 'application/json' }),
-                    body: JSON.stringify({ target_type: targetType, target_value: targetValue, text: text })
+                    body: JSON.stringify({ target_type: targetType, target_value: targetValue, text: text, request_reply: requestReply })
                 });
                 const result = await response.json();
                 if (result.status === 'success') {
@@ -952,6 +1556,8 @@
                         : '';
                     showStatus(`<i class="ph-fill ph-check-circle"></i> Успешно отправлено: ${Number(result.count)}${failedNote}`, 'text-emerald-600');
                     document.getElementById('message').value = '';
+                    const rrEl = document.getElementById('request_reply');
+                    if (rrEl) rrEl.checked = false;
                     setTimeout(() => switchTab('history'), 1500);
                 } else showStatus(escapeHtml(result.message || 'Ошибка'), 'text-rose-500');
             } catch (e) { showStatus('Ошибка сети', 'text-rose-500'); }

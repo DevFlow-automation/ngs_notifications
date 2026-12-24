@@ -2,6 +2,13 @@ import { neon } from '@neondatabase/serverless';
 import exceljs from 'exceljs';
 import { authenticateRequest, sanitizeExcelCell } from '../lib/auth.js';
 import { BOT_STATUS_LABELS, ensureBotStatusColumns } from '../lib/botStatus.js';
+import {
+    MESSAGE_TYPE_LABELS,
+    buildParentProfilesMap,
+    ensureMessageTables,
+    formatChildrenText,
+    formatDateTime
+} from '../lib/messages.js';
 
 const sql = neon(process.env.DATABASE_URL);
 
@@ -13,6 +20,121 @@ const STATUS_TRANSLATIONS = {
     "late": "Опоздал"
 };
 
+function populateRepliesSheet(wsReplies, allMessages, profileMap, filters = {}) {
+    wsReplies.columns = [
+        { header: '№', key: 'num', width: 8 },
+        { header: 'Дата и время', key: 'time', width: 20 },
+        { header: 'ФИО Ребенка (Класс)', key: 'children', width: 38 },
+        { header: 'Классы', key: 'classes', width: 14 },
+        { header: 'ФИО Родителя', key: 'parent_name', width: 28 },
+        { header: 'Телефон', key: 'phone', width: 20 },
+        { header: 'Telegram ID', key: 'telegram_id', width: 16 },
+        { header: 'Рассылка', key: 'broadcast', width: 36 },
+        { header: 'Тип', key: 'type', width: 14 },
+        { header: 'Сообщение / Файл', key: 'content', width: 52 },
+        { header: 'Статус', key: 'status', width: 16 },
+        { header: 'Ответ администратора', key: 'admin_reply', width: 42 },
+        { header: 'Время ответа', key: 'admin_reply_time', width: 20 }
+    ];
+    wsReplies.getRow(1).font = { bold: true };
+
+    const outboundByReplyId = new Map();
+    const outboundByTgId = new Map();
+    for (const m of allMessages) {
+        if (m.direction !== 'out') continue;
+        if (m.reply_to_message_id) {
+            if (!outboundByReplyId.has(m.reply_to_message_id)) {
+                outboundByReplyId.set(m.reply_to_message_id, []);
+            }
+            outboundByReplyId.get(m.reply_to_message_id).push(m);
+        }
+        const tgKey = String(m.telegram_id);
+        if (!outboundByTgId.has(tgKey)) outboundByTgId.set(tgKey, []);
+        outboundByTgId.get(tgKey).push(m);
+    }
+
+    const filterHistory = String(filters.history_id || 'all').trim();
+    const filterClass = String(filters.school_class || 'all').trim();
+    const filterStatus = String(filters.status || 'all').trim();
+    const filterQuery = String(filters.q || '').trim().toLowerCase();
+
+    let rowNum = 0;
+    for (const m of allMessages) {
+        if (m.direction !== 'in') continue;
+
+        const tgKey = String(m.telegram_id);
+        const profile = profileMap.get(tgKey) || null;
+
+        let replies = [...(outboundByReplyId.get(m.id) || [])].reverse();
+        if (replies.length === 0) {
+            const msgTs = new Date(m.created_at).getTime();
+            const parentOut = (outboundByTgId.get(tgKey) || [])
+                .filter(r => new Date(r.created_at).getTime() >= msgTs)
+                .reverse();
+            if (parentOut.length > 0) replies = [parentOut[parentOut.length - 1]];
+        }
+        const answered = replies.length > 0;
+
+        if (filterHistory === 'none' && m.history_id != null) continue;
+        if (filterHistory !== 'all' && filterHistory !== 'none' && String(m.history_id || '') !== filterHistory) {
+            continue;
+        }
+        if (filterClass !== 'all') {
+            if (filterClass === 'unregistered') {
+                if (profile) continue;
+            } else if (!profile || !profile.classes.includes(filterClass)) {
+                continue;
+            }
+        }
+        if (filterStatus === 'unread' && m.is_read) continue;
+        if (filterStatus === 'unanswered' && answered) continue;
+        if (filterStatus === 'answered' && !answered) continue;
+
+        const childrenText = formatChildrenText(profile);
+        const classesText = profile && profile.classes.length > 0 ? profile.classes.join(', ') : '—';
+        const parentName = profile?.parent_full_name || m.sender_tg_name || `Telegram ID ${tgKey}`;
+        const phone = profile?.phone || '';
+        const typeLabel = MESSAGE_TYPE_LABELS[m.message_type] || 'Сообщение';
+
+        const contentParts = [];
+        if (m.message_text) contentParts.push(m.message_text);
+        if (m.file_id) {
+            contentParts.push(`[${typeLabel}${m.file_name ? `: ${m.file_name}` : ''}]`);
+        }
+        const contentText = contentParts.join('\n') || `[${typeLabel}]`;
+
+        if (filterQuery) {
+            const haystack = `${childrenText} ${classesText} ${parentName} ${phone} ${tgKey} ${contentText} ${m.history_text || ''}`.toLowerCase();
+            if (!haystack.includes(filterQuery)) continue;
+        }
+
+        const broadcastText = m.history_id
+            ? `#${m.history_id}: ${(m.history_text || '').slice(0, 80)}`
+            : 'Прямое сообщение в бот';
+
+        const statusLabel = answered ? 'Отвечено' : (m.is_read ? 'Прочитано' : 'Новое');
+        const adminReplyText = replies.map(r => r.message_text || '').filter(Boolean).join('\n---\n');
+        const adminReplyTime = replies.length > 0 ? formatDateTime(replies[replies.length - 1].created_at) : '';
+
+        rowNum++;
+        wsReplies.addRow({
+            num: rowNum,
+            time: formatDateTime(m.created_at),
+            children: sanitizeExcelCell(childrenText),
+            classes: sanitizeExcelCell(classesText),
+            parent_name: sanitizeExcelCell(parentName),
+            phone: sanitizeExcelCell(phone),
+            telegram_id: tgKey,
+            broadcast: sanitizeExcelCell(broadcastText),
+            type: typeLabel,
+            content: sanitizeExcelCell(contentText),
+            status: statusLabel,
+            admin_reply: sanitizeExcelCell(adminReplyText),
+            admin_reply_time: adminReplyTime
+        });
+    }
+}
+
 export default async function handler(req, res) {
     if (req.method !== 'GET') return res.status(405).send('Method Not Allowed');
 
@@ -22,14 +144,67 @@ export default async function handler(req, res) {
     }
 
     const isAdmin = auth.role === 'admin';
+    const scope = String(req.query?.scope || 'all').trim();
 
-    // Проверка прав: экспорт доступен только админам и завучам
+    if (scope === 'messages') {
+        if (!isAdmin) {
+            return res.status(403).send("<h1>Доступ только для администраторов</h1>");
+        }
+        try {
+            await ensureMessageTables(sql);
+            const [parents, allMessages] = await Promise.all([
+                sql`SELECT telegram_id, parent_full_name, child_full_name, school_class, phone, email, student_status FROM parents ORDER BY school_class, child_full_name`,
+                sql`
+                    SELECT
+                        pm.id,
+                        pm.telegram_id,
+                        pm.direction,
+                        pm.history_id,
+                        pm.reply_to_message_id,
+                        pm.sender_tg_name,
+                        pm.message_type,
+                        pm.message_text,
+                        pm.file_id,
+                        pm.file_name,
+                        pm.is_read,
+                        pm.created_at,
+                        h.message_text AS history_text
+                    FROM parent_messages pm
+                    LEFT JOIN history h ON h.id = pm.history_id
+                    ORDER BY pm.created_at DESC
+                `
+            ]);
+
+            const profileMap = buildParentProfilesMap(parents);
+            const workbook = new exceljs.Workbook();
+            const wsReplies = workbook.addWorksheet('Ответы родителей');
+            populateRepliesSheet(wsReplies, allMessages, profileMap, {
+                history_id: req.query?.history_id,
+                school_class: req.query?.school_class,
+                status: req.query?.status,
+                q: req.query?.q
+            });
+
+            res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+            res.setHeader('Content-Disposition', 'attachment; filename="parent_replies.xlsx"');
+            const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+            return res.status(200).send(buffer);
+        } catch (error) {
+            console.error('Ошибка экспорта ответов Excel:', error);
+            return res.status(500).send('<h1>Ошибка сервера при генерации Excel</h1>');
+        }
+    }
+
+    // Проверка прав: общий экспорт доступен только админам и завучам
     if (!isAdmin && auth.role !== 'deputy') {
         return res.status(403).send("<h1>Нет доступа</h1>");
     }
 
     try {
         await ensureBotStatusColumns(sql);
+        if (isAdmin) {
+            await ensureMessageTables(sql);
+        }
 
         // 1. Запрашиваем данные из базы Neon
         const parents = await sql`SELECT * FROM parents ORDER BY school_class, parent_full_name`;
@@ -52,7 +227,6 @@ export default async function handler(req, res) {
         // --- ЛИСТ 1: База родителей ---
         const wsParents = workbook.addWorksheet('База родителей');
 
-        // Настраиваем колонки и их ширину (колонка статуса бота — только для админа)
         const parentColumns = [
             { header: 'ID', key: 'id', width: 10 },
             { header: 'Telegram ID', key: 'telegram_id', width: 15 },
@@ -68,15 +242,12 @@ export default async function handler(req, res) {
             parentColumns.push({ header: 'Статус бота', key: 'bot_status', width: 22 });
         }
         wsParents.columns = parentColumns;
-
-        // Стилизуем заголовок (жирный текст)
         wsParents.getRow(1).font = { bold: true };
 
-        // Заполняем данные (с защитой от формульных инъекций в Excel)
         parents.forEach(p => {
             const row = {
                 id: p.id,
-                telegram_id: String(p.telegram_id), // Преобразуем BigInt в строку
+                telegram_id: String(p.telegram_id),
                 parent_full_name: sanitizeExcelCell(p.parent_full_name),
                 child_full_name: sanitizeExcelCell(p.child_full_name),
                 school_class: sanitizeExcelCell(p.school_class),
@@ -91,10 +262,8 @@ export default async function handler(req, res) {
             wsParents.addRow(row);
         });
 
-
         // --- ЛИСТ 2: История рассылок ---
         const wsHistory = workbook.addWorksheet('История рассылок');
-
         wsHistory.columns = [
             { header: 'ID Отправки', key: 'id', width: 15 },
             { header: 'Дата и время', key: 'time', width: 20 },
@@ -102,19 +271,13 @@ export default async function handler(req, res) {
             { header: 'Текст сообщения', key: 'text', width: 60 },
             { header: 'Кол-во подтверждений', key: 'ack_count', width: 25 }
         ];
-
         wsHistory.getRow(1).font = { bold: true };
 
-        // Создаем карту родителей для быстрого поиска по ID (чтобы не делать запросы в БД в цикле)
         const parentMap = new Map();
         parents.forEach(p => parentMap.set(String(p.telegram_id), p));
 
         history.forEach(msg => {
-            // Форматируем время
-            const d = new Date(msg.timestamp);
-            const timeStr = `${d.getDate().toString().padStart(2, '0')}.${(d.getMonth() + 1).toString().padStart(2, '0')}.${d.getFullYear()} ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
-
-            // Форматируем получателя
+            const timeStr = formatDateTime(msg.timestamp);
             let targetDisplay = msg.recipient_id;
             if (targetDisplay === 'all') targetDisplay = "Всем родителям";
             else if (targetDisplay === 'sick') targetDisplay = "Всем болеющим";
@@ -122,7 +285,6 @@ export default async function handler(req, res) {
             else if (targetDisplay === 'unexcused') targetDisplay = "Отсутствующим (неуваж.)";
             else if (targetDisplay === 'late') targetDisplay = "Опоздавшим";
             else if (!isNaN(targetDisplay)) {
-                // Если отправлено конкретному родителю (по ID)
                 const p = parentMap.get(String(targetDisplay));
                 if (p) {
                     targetDisplay = `${p.parent_full_name} (Класс ${p.school_class})`;
@@ -133,7 +295,6 @@ export default async function handler(req, res) {
                 targetDisplay = `Класс ${targetDisplay}`;
             }
 
-            // Добавляем строку
             wsHistory.addRow({
                 id: msg.id,
                 time: timeStr,
@@ -143,15 +304,37 @@ export default async function handler(req, res) {
             });
         });
 
-        // 3. Отдаем файл на скачивание
-        // Устанавливаем заголовки, чтобы браузер понял, что это Excel-файл и начал скачивание
+        // --- ЛИСТ 3: Ответы родителей (только для админа) ---
+        if (isAdmin) {
+            const allMessages = await sql`
+                SELECT
+                    pm.id,
+                    pm.telegram_id,
+                    pm.direction,
+                    pm.history_id,
+                    pm.reply_to_message_id,
+                    pm.sender_tg_name,
+                    pm.message_type,
+                    pm.message_text,
+                    pm.file_id,
+                    pm.file_name,
+                    pm.is_read,
+                    pm.created_at,
+                    h.message_text AS history_text
+                FROM parent_messages pm
+                LEFT JOIN history h ON h.id = pm.history_id
+                ORDER BY pm.created_at DESC
+            `;
+            const profileMap = buildParentProfilesMap(parents);
+            const wsReplies = workbook.addWorksheet('Ответы родителей');
+            populateRepliesSheet(wsReplies, allMessages, profileMap);
+        }
+
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         res.setHeader('Content-Disposition', 'attachment; filename="school_database_and_history.xlsx"');
 
-        // Конвертируем книгу в буфер и отправляем как ответ
         const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
         return res.status(200).send(buffer);
-
     } catch (error) {
         console.error("Ошибка экспорта Excel:", error);
         return res.status(500).send("<h1>Ошибка сервера при генерации Excel</h1>");
