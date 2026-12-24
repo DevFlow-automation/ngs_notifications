@@ -427,10 +427,16 @@ async function handleInboxPost(req, res, auth) {
 
         if (action === 'delete') {
             const messageId = parseInt(String(req.body?.message_id || ''), 10);
-            if (!Number.isInteger(messageId) || messageId <= 0) {
-                return res.status(400).json({ status: 'error', message: 'Некорректный ID сообщения' });
+            const tgId = String(req.body?.telegram_id || '').trim();
+
+            if (Number.isInteger(messageId) && messageId > 0) {
+                await sql`DELETE FROM parent_messages WHERE id = ${messageId}`;
+            } else if (/^\d{5,15}$/.test(tgId)) {
+                await sql`DELETE FROM parent_messages WHERE telegram_id = ${tgId}`;
+            } else {
+                return res.status(400).json({ status: 'error', message: 'Не указан ID сообщения или диалога' });
             }
-            await sql`DELETE FROM parent_messages WHERE id = ${messageId}`;
+
             const rows = await sql`
                 SELECT COUNT(*)::int AS cnt FROM parent_messages WHERE direction = 'in' AND is_read = FALSE
             `;

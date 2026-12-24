@@ -77,7 +77,7 @@
 
     <div class="max-w-6xl mx-auto">
         <!-- Шапка -->
-        <header class="flex flex-col md:flex-row justify-between items-start md:items-center mb-8 gap-4">
+        <header id="app_header" class="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 gap-4">
             <div>
                 <h1 class="text-2xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
                    <img src="/logo.ico" alt="NGS Logo" class="h-14 w-14 object-contain">
@@ -511,6 +511,8 @@
         if (desktopPlatforms.includes(tg.platform)) {
             if (tg.requestFullscreen) { try { tg.requestFullscreen(); } catch (e) { tg.expand(); } } 
             else { tg.expand(); }
+            const hdr = document.getElementById('app_header');
+            if (hdr) hdr.classList.add('md:pr-24');
         }
 
         const userId = tg.initDataUnsafe?.user?.id || 0;
@@ -870,14 +872,78 @@
             }
         }
 
+        function groupInboxThreads(messages) {
+            const threadMap = new Map();
+            for (const msg of messages) {
+                const key = String(msg.telegram_id);
+                let thread = threadMap.get(key);
+                if (!thread) {
+                    thread = {
+                        telegram_id: key,
+                        registered: msg.registered,
+                        parent_full_name: msg.parent_full_name,
+                        phone: msg.phone,
+                        children: msg.children || [],
+                        classes: msg.classes || [],
+                        sender_tg_name: msg.sender_tg_name || '',
+                        sender_tg_username: msg.sender_tg_username || '',
+                        messages: [],
+                        unread_count: 0,
+                        broadcast_ids: []
+                    };
+                    threadMap.set(key, thread);
+                }
+                thread.messages.push(msg);
+                if (!msg.is_read) thread.unread_count++;
+                if (msg.history_id && !thread.broadcast_ids.includes(msg.history_id)) {
+                    thread.broadcast_ids.push(msg.history_id);
+                }
+            }
+
+            const threads = [];
+            for (const thread of threadMap.values()) {
+                // messages уже отсортированы от новых к старым
+                const latestIn = thread.messages[0];
+                const replies = latestIn.admin_replies || [];
+                const latestOut = replies.length > 0 ? replies[replies.length - 1] : null;
+
+                const inTs = new Date(latestIn.created_at).getTime() || 0;
+                const outTs = latestOut ? (new Date(latestOut.created_at).getTime() || 0) : 0;
+                const adminWasLast = Boolean(latestOut && outTs >= inTs);
+
+                const formatMsgSnippet = (text, hasFile, fileName, typeLabel) => {
+                    const cleanText = String(text || '').replace(/\s+/g, ' ').trim();
+                    if (hasFile) {
+                        const badge = typeLabel === 'Фото' ? '🖼️ Фото' : `📎 ${fileName || typeLabel || 'Файл'}`;
+                        return cleanText ? `${badge} — ${cleanText}` : badge;
+                    }
+                    return cleanText || `[${typeLabel || 'Сообщение'}]`;
+                };
+
+                thread.latest_in = latestIn;
+                thread.latest_out = latestOut;
+                thread.answered = Boolean(latestIn.answered);
+                thread.last_ts = Math.max(inTs, outTs);
+                thread.last_time = adminWasLast ? latestOut.time : latestIn.time;
+                thread.admin_was_last = adminWasLast;
+                thread.last_preview = adminWasLast
+                    ? formatMsgSnippet(latestOut.text, latestOut.has_file, latestOut.file_name, latestOut.message_type_label)
+                    : formatMsgSnippet(latestIn.message_text, latestIn.has_file, latestIn.file_name, latestIn.message_type_label);
+                threads.push(thread);
+            }
+
+            threads.sort((a, b) => b.last_ts - a.last_ts);
+            return threads;
+        }
+
         function renderInbox() {
             const messages = inboxData.messages || [];
             const broadcastVal = document.getElementById('inbox_broadcast_filter')?.value || 'all';
             const classVal = document.getElementById('inbox_class_filter')?.value || 'all';
             const query = (document.getElementById('inbox_search')?.value || '').trim().toLowerCase();
 
-            // Счётчики по статусам (до применения статус-фильтра, но с учётом остальных фильтров)
-            const baseFiltered = messages.filter(m => {
+            // Сначала фильтруем сообщения по рассылке, классу и поиску
+            const baseFilteredMessages = messages.filter(m => {
                 if (broadcastVal === 'none' && m.history_id != null) return false;
                 if (broadcastVal !== 'all' && broadcastVal !== 'none' && String(m.history_id || '') !== broadcastVal) return false;
                 if (classVal === 'unregistered' && m.registered) return false;
@@ -890,18 +956,21 @@
                 return true;
             });
 
+            // Группируем по родителю: 1 компактная строка = 1 диалог
+            const baseThreads = groupInboxThreads(baseFilteredMessages);
+
             const counts = {
-                all: baseFiltered.length,
-                unread: baseFiltered.filter(m => !m.is_read).length,
-                unanswered: baseFiltered.filter(m => !m.answered).length,
-                answered: baseFiltered.filter(m => m.answered).length
+                all: baseThreads.length,
+                unread: baseThreads.filter(t => t.unread_count > 0).length,
+                unanswered: baseThreads.filter(t => !t.answered).length,
+                answered: baseThreads.filter(t => t.answered).length
             };
 
             const pillsEl = document.getElementById('inbox_status_filters');
             const pills = [
                 { key: 'all', label: 'Все', count: counts.all, activeCls: 'bg-slate-900 text-white', idleCls: 'bg-slate-100 text-slate-700 hover:bg-slate-200' },
                 { key: 'unread', label: 'Новые', count: counts.unread, activeCls: 'bg-rose-600 text-white', idleCls: 'bg-rose-50 text-rose-700 hover:bg-rose-100' },
-                { key: 'unanswered', label: 'Без ответа', count: counts.unanswered, activeCls: 'bg-amber-600 text-white', idleCls: 'bg-amber-50 text-amber-800 hover:bg-amber-100' },
+                { key: 'unanswered', label: 'Ждут ответа', count: counts.unanswered, activeCls: 'bg-amber-600 text-white', idleCls: 'bg-amber-50 text-amber-800 hover:bg-amber-100' },
                 { key: 'answered', label: 'Отвечено', count: counts.answered, activeCls: 'bg-emerald-600 text-white', idleCls: 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100' }
             ];
             pillsEl.innerHTML = pills.map(p => {
@@ -912,16 +981,17 @@
                 </button>`;
             }).join('');
 
-            const filtered = baseFiltered.filter(m => {
-                if (inboxStatusFilter === 'unread') return !m.is_read;
-                if (inboxStatusFilter === 'unanswered') return !m.answered;
-                if (inboxStatusFilter === 'answered') return m.answered;
+            const filteredThreads = baseThreads.filter(t => {
+                if (inboxStatusFilter === 'unread') return t.unread_count > 0;
+                if (inboxStatusFilter === 'unanswered') return !t.answered;
+                if (inboxStatusFilter === 'answered') return t.answered;
                 return true;
             });
 
             const summaryEl = document.getElementById('inbox_summary');
             if (summaryEl) {
-                summaryEl.textContent = `Показано: ${filtered.length} из ${inboxData.total_incoming} • Новых: ${inboxData.unread_count}`;
+                const shownMsgs = filteredThreads.reduce((acc, t) => acc + t.messages.length, 0);
+                summaryEl.textContent = `Диалогов: ${filteredThreads.length} (сообщений: ${shownMsgs}) • Новых: ${inboxData.unread_count}`;
             }
 
             const markAllBtn = document.getElementById('btn_mark_all_read');
@@ -932,116 +1002,142 @@
             updateInboxExportLink();
 
             const listEl = document.getElementById('inbox_list');
-            if (filtered.length === 0) {
+            if (filteredThreads.length === 0) {
                 listEl.innerHTML = `
                     <div class="text-center py-14 px-4">
                         <i class="ph ph-chat-teardrop-dots text-4xl text-slate-300 mb-2 block"></i>
                         <p class="text-sm font-semibold text-slate-600">Сообщений пока нет</p>
-                        <p class="text-xs text-slate-400 mt-1">Когда родители напишут в бот или нажмут «💬 Ответить» под рассылкой, их сообщения появятся здесь.</p>
+                        <p class="text-xs text-slate-400 mt-1">Когда родители напишут в бот или нажмут «💬 Ответить» под рассылкой, диалоги появятся здесь.</p>
                     </div>
                 `;
                 return;
             }
 
-            listEl.innerHTML = filtered.map(msg => {
-                const childrenHtml = msg.registered && msg.children.length > 0
-                    ? msg.children.map(c => `
-                        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-900 ring-1 ring-indigo-200/70 text-xs font-semibold">
-                            <i class="ph-fill ph-student text-primary"></i>
-                            <span>${escapeHtml(c.child_full_name)}</span>
-                            <span class="px-1.5 py-0.5 rounded bg-white text-indigo-700 text-[11px] font-bold">${escapeHtml(c.school_class)}</span>
-                        </span>
-                    `).join('')
-                    : `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 ring-1 ring-amber-200 text-xs font-semibold">
-                        <i class="ph-fill ph-warning-circle"></i> Не зарегистрирован в базе родителей
-                    </span>`;
+            listEl.innerHTML = filteredThreads.map(t => {
+                const isUnread = t.unread_count > 0;
+                const primaryClass = t.classes[0] || '';
+                const avatarCls = isUnread
+                    ? 'bg-rose-500 text-white ring-rose-200'
+                    : (t.registered ? 'bg-indigo-50 text-primary ring-indigo-200/80' : 'bg-amber-50 text-amber-700 ring-amber-200');
+                const avatarText = isUnread
+                    ? (t.unread_count > 9 ? '9+' : String(t.unread_count))
+                    : (primaryClass ? escapeHtml(primaryClass) : '!');
 
-                const statusBadge = msg.answered
-                    ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/20 text-[11px] font-semibold"><i class="ph-fill ph-check-circle"></i> Отвечено</span>`
-                    : (!msg.is_read
-                        ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 ring-1 ring-rose-600/20 text-[11px] font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span> Новое</span>`
-                        : `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-medium">Прочитано</span>`);
+                const childrenSummaryHtml = t.registered && t.children.length > 0
+                    ? t.children.map(c => `<span class="inline-flex items-center gap-1 text-xs font-semibold text-slate-900"><span>${escapeHtml(c.child_full_name)}</span><span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">${escapeHtml(c.school_class)}</span></span>`).join('<span class="text-slate-300 mx-0.5">,</span>')
+                    : `<span class="inline-flex items-center gap-1 text-xs font-semibold text-amber-700"><i class="ph-fill ph-warning-circle"></i> Не в базе</span>`;
 
-                const broadcastTag = msg.history_id
-                    ? `<div class="mt-2 inline-flex items-center gap-1.5 max-w-full px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-xs">
-                        <i class="ph ph-megaphone-simple text-primary shrink-0"></i>
-                        <span class="truncate">Ответ на рассылку #${Number(msg.history_id)}${msg.history_snippet ? `: «${escapeHtml(msg.history_snippet)}»` : ''}</span>
-                    </div>`
+                const statusPill = isUnread
+                    ? `<span class="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 ring-1 ring-rose-600/20 text-[11px] font-semibold">Новое</span>`
+                    : (t.answered
+                        ? `<span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/20 text-[11px] font-semibold">Отвечено</span>`
+                        : `<span class="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 ring-1 ring-amber-600/20 text-[11px] font-semibold">Ждёт ответа</span>`);
+
+                const broadcastChip = t.broadcast_ids.length > 0
+                    ? `<span class="shrink-0 px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-medium">#${Number(t.broadcast_ids[0])}</span>`
                     : '';
 
-                const textHtml = msg.message_text
-                    ? `<p class="mt-2.5 text-sm text-slate-800 whitespace-pre-wrap break-words leading-relaxed">${escapeHtml(msg.message_text)}</p>`
-                    : (!msg.has_file ? `<p class="mt-2.5 text-xs italic text-slate-400">[${escapeHtml(msg.message_type_label)}]</p>` : '');
-
-                const attachmentHtml = renderAttachmentHtml(msg, false);
-
-                const repliesHtml = (msg.admin_replies || []).length > 0
-                    ? `<div class="mt-3 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/70 space-y-2">
-                        ${msg.admin_replies.map(r => `
-                            <div>
-                                <div class="flex items-center justify-between gap-2 text-[11px] font-semibold text-emerald-800 mb-0.5">
-                                    <span class="inline-flex items-center gap-1"><i class="ph-fill ph-arrow-bend-up-left"></i> Ответ администратора</span>
-                                    <span class="text-emerald-700/80 font-normal">${escapeHtml(r.time)}</span>
-                                </div>
-                                ${r.text ? `<p class="text-xs text-slate-800 whitespace-pre-wrap break-words">${escapeHtml(r.text)}</p>` : ''}
-                                ${r.has_file ? renderAttachmentHtml(r, true, false) : ''}
-                            </div>
-                        `).join('')}
-                    </div>`
+                const countLabel = t.messages.length > 1
+                    ? `<span class="shrink-0 text-[11px] text-slate-400">· ${t.messages.length} сообщ.</span>`
                     : '';
 
-                const tgUserTag = msg.sender_tg_username ? ` · @${escapeHtml(msg.sender_tg_username)}` : '';
-                const phoneTag = msg.phone ? ` · <a href="tel:${escapeHtml(msg.phone)}" class="text-slate-600 hover:text-primary underline decoration-dotted">${escapeHtml(msg.phone)}</a>` : '';
+                const previewPrefix = t.admin_was_last
+                    ? `<span class="text-emerald-700 font-semibold mr-1">Вы:</span>`
+                    : '';
 
-                const cardBg = !msg.is_read ? 'bg-indigo-50/25' : 'bg-white';
+                const shortTime = escapeHtml(String(t.last_time || '').replace(/\.20\d\d/, ''));
+                const rowBg = isUnread ? 'bg-indigo-50/35 hover:bg-indigo-50/60' : 'bg-white hover:bg-slate-50';
 
                 return `
-                    <div class="p-4 md:p-5 ${cardBg} hover:bg-slate-50/80 transition-colors">
-                        <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-                            <div class="space-y-1.5 min-w-0">
-                                <div class="flex flex-wrap items-center gap-1.5">
-                                    ${childrenHtml}
-                                </div>
-                                <div class="text-xs text-slate-500 flex flex-wrap items-center gap-x-1 gap-y-0.5">
-                                    <i class="ph-fill ph-user text-slate-400"></i>
-                                    <span class="font-medium text-slate-700">${escapeHtml(msg.parent_full_name)}</span>
-                                    ${phoneTag}
-                                    ${tgUserTag}
-                                    <span class="text-slate-400 font-mono text-[11px]">· ID ${escapeHtml(msg.telegram_id)}</span>
-                                </div>
+                    <div onclick="openReplyModal(${Number(t.latest_in.id)})" class="px-4 py-3 ${rowBg} cursor-pointer transition-colors flex items-center gap-3">
+                        <div class="w-9 h-9 rounded-xl ring-1 ${avatarCls} flex items-center justify-center text-xs font-bold shrink-0 select-none">
+                            ${avatarText}
+                        </div>
+                        <div class="min-w-0 flex-1">
+                            <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug">
+                                ${childrenSummaryHtml}
+                                <span class="text-xs text-slate-500 truncate">· ${escapeHtml(t.parent_full_name)}</span>
+                                ${t.phone ? `<span class="hidden lg:inline text-[11px] text-slate-400">· ${escapeHtml(t.phone)}</span>` : ''}
                             </div>
-                            <div class="flex items-center gap-2 shrink-0 self-start">
-                                ${statusBadge}
-                                <span class="text-xs text-slate-400 whitespace-nowrap">${escapeHtml(msg.time)}</span>
+                            <div class="flex items-center gap-1.5 mt-0.5 min-w-0">
+                                ${broadcastChip}
+                                <p class="text-xs ${isUnread ? 'text-slate-900 font-medium' : 'text-slate-500'} truncate">
+                                    ${previewPrefix}${escapeHtml(t.last_preview)}
+                                </p>
+                                ${countLabel}
                             </div>
                         </div>
-
-                        ${broadcastTag}
-                        ${textHtml}
-                        ${attachmentHtml}
-                        ${repliesHtml}
-
-                        <div class="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                            <div class="text-[11px] text-slate-400">
-                                Тип: <span class="font-medium text-slate-500">${escapeHtml(msg.message_type_label)}</span>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <div class="hidden sm:flex flex-col items-end gap-0.5">
+                                ${statusPill}
+                                <span class="text-[11px] text-slate-400 whitespace-nowrap">${shortTime}</span>
                             </div>
-                            <div class="flex items-center gap-2">
-                                ${!msg.is_read ? `
-                                    <button type="button" onclick="markMessageRead(${Number(msg.id)})" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-600 text-xs font-medium ring-1 ring-slate-200 transition-colors">
-                                        <i class="ph ph-check"></i> Прочитано
-                                    </button>
-                                ` : ''}
-                                <button type="button" onclick="deleteInboxMessage(${Number(msg.id)})" title="Удалить сообщение" class="inline-flex items-center justify-center p-1.5 rounded-lg bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 ring-1 ring-slate-200 hover:ring-rose-200 transition-colors">
-                                    <i class="ph ph-trash text-sm"></i>
+                            <span class="sm:hidden text-[11px] text-slate-400 whitespace-nowrap">${shortTime}</span>
+                            ${isUnread ? `
+                                <button type="button" onclick="event.stopPropagation(); markThreadRead('${escapeHtml(t.telegram_id)}')" title="Отметить прочитанным" class="p-1.5 rounded-lg text-slate-400 hover:text-primary hover:bg-indigo-50 transition-colors">
+                                    <i class="ph ph-checks text-base"></i>
                                 </button>
-                                <button type="button" onclick="openReplyModal(${Number(msg.id)})" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-primary hover:bg-primaryHover text-white text-xs font-semibold shadow-sm shadow-primary/20 transition-all">
-                                    <i class="ph-fill ph-arrow-bend-up-left"></i> ${msg.answered ? 'Диалог / Ещё ответить' : 'Ответить'}
-                                </button>
-                            </div>
+                            ` : ''}
+                            <button type="button" onclick="event.stopPropagation(); deleteInboxThread('${escapeHtml(t.telegram_id)}')" title="Удалить весь диалог" class="p-1.5 rounded-lg text-slate-300 hover:text-rose-600 hover:bg-rose-50 transition-colors">
+                                <i class="ph ph-trash text-base"></i>
+                            </button>
+                            <i class="ph ph-caret-right text-slate-300 text-sm hidden sm:inline"></i>
                         </div>
                     </div>
                 `;
             }).join('');
+        }
+
+        async function markThreadRead(telegramId) {
+            try {
+                const res = await fetch('/api/history', {
+                    method: 'POST',
+                    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({ action: 'mark_read', telegram_id: telegramId })
+                });
+                const data = await res.json();
+                if (data.status === 'success') {
+                    (inboxData.messages || []).forEach(m => {
+                        if (String(m.telegram_id) === String(telegramId)) m.is_read = true;
+                    });
+                    inboxData.unread_count = Number(data.unread_count || 0);
+                    updateUnreadBadge(inboxData.unread_count);
+                    renderInbox();
+                }
+            } catch (e) { console.error(e); }
+        }
+
+        async function deleteInboxThread(telegramId) {
+            const sample = (inboxData.messages || []).find(m => String(m.telegram_id) === String(telegramId));
+            const parentName = sample?.parent_full_name || telegramId;
+            const ok = await uiConfirm({
+                title: 'Удалить диалог?',
+                message: `Вся переписка с «${parentName}» будет удалена из вкладки «Ответы».`,
+                confirmText: 'Удалить диалог',
+                danger: true
+            });
+            if (!ok) return;
+            try {
+                const res = await fetch('/api/history', {
+                    method: 'POST',
+                    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({ action: 'delete', telegram_id: telegramId })
+                });
+                const data = await res.json();
+                if (data.status === 'success') {
+                    const removed = (inboxData.messages || []).filter(m => String(m.telegram_id) === String(telegramId)).length;
+                    inboxData.messages = (inboxData.messages || []).filter(m => String(m.telegram_id) !== String(telegramId));
+                    inboxData.total_incoming = Math.max(0, Number(inboxData.total_incoming || 0) - removed);
+                    inboxData.unread_count = Number(data.unread_count || 0);
+                    updateUnreadBadge(inboxData.unread_count);
+                    renderInbox();
+                } else {
+                    await uiAlert(data.message || 'Не удалось удалить диалог', 'Ошибка');
+                }
+            } catch (e) {
+                console.error(e);
+                await uiAlert('Ошибка сети при удалении', 'Ошибка');
+            }
         }
 
         async function markMessageRead(messageId) {
@@ -1146,8 +1242,8 @@
                 content.classList.add('scale-100');
             });
 
-            if (!msg.is_read) {
-                markMessageRead(msg.id);
+            if (inboxData.messages.some(m => String(m.telegram_id) === String(msg.telegram_id) && !m.is_read)) {
+                markThreadRead(msg.telegram_id);
             }
 
             await loadReplyThread(msg.telegram_id);
@@ -1178,12 +1274,21 @@
                         : '';
                     const fileHtml = m.has_file ? renderAttachmentHtml(m, true, isOut) : '';
 
+                    const delBtnCls = isOut
+                        ? 'text-indigo-200/70 hover:text-white'
+                        : 'text-slate-300 hover:text-rose-500';
+
                     return `
-                        <div class="max-w-[88%] ${bubbleCls} px-3.5 py-2.5 shadow-sm">
+                        <div class="max-w-[85%] ${bubbleCls} px-3.5 py-2.5 shadow-sm group">
                             ${histBadge}
                             ${textHtml}
                             ${fileHtml}
-                            <div class="text-[10px] ${metaCls} mt-1 text-right">${isOut ? 'Админ • ' : ''}${escapeHtml(m.time)}</div>
+                            <div class="flex items-center justify-end gap-2 text-[10px] ${metaCls} mt-1">
+                                <span>${isOut ? 'Админ • ' : ''}${escapeHtml(m.time)}</span>
+                                <button type="button" onclick="deleteThreadMessage(${Number(m.id)})" title="Удалить сообщение" class="${delBtnCls} transition-colors">
+                                    <i class="ph ph-trash text-xs"></i>
+                                </button>
+                            </div>
                         </div>
                     `;
                 }).join('');
@@ -1191,6 +1296,36 @@
             } catch (e) {
                 console.error(e);
                 threadEl.innerHTML = '<div class="text-center py-8 text-rose-500 text-xs">Не удалось загрузить историю переписки</div>';
+            }
+        }
+
+        async function deleteThreadMessage(messageId) {
+            const ok = await uiConfirm({
+                title: 'Удалить сообщение?',
+                message: 'Это сообщение будет удалено из истории переписки.',
+                confirmText: 'Удалить',
+                danger: true
+            });
+            if (!ok) return;
+            try {
+                const res = await fetch('/api/history', {
+                    method: 'POST',
+                    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({ action: 'delete', message_id: messageId })
+                });
+                const data = await res.json();
+                if (data.status === 'success') {
+                    updateUnreadBadge(Number(data.unread_count || 0));
+                    if (activeReplyContext) {
+                        await loadReplyThread(activeReplyContext.telegram_id);
+                    }
+                    await loadInbox();
+                } else {
+                    await uiAlert(data.message || 'Не удалось удалить сообщение', 'Ошибка');
+                }
+            } catch (e) {
+                console.error(e);
+                await uiAlert('Ошибка сети при удалении', 'Ошибка');
             }
         }
 
