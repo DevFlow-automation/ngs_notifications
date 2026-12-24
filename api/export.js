@@ -215,6 +215,7 @@ export default async function handler(req, res) {
                 m.id,
                 m.recipient_id,
                 m.message_text,
+                m.photo_file_id,
                 m.timestamp,
                 (SELECT COUNT(id) FROM acknowledgments a WHERE a.history_id = m.id) as ack_count
             FROM history m
@@ -295,11 +296,15 @@ export default async function handler(req, res) {
                 targetDisplay = `Класс ${targetDisplay}`;
             }
 
+            const historyText = msg.photo_file_id
+                ? (msg.message_text ? `[Изображение]\n${msg.message_text}` : '[Изображение]')
+                : msg.message_text;
+
             wsHistory.addRow({
                 id: msg.id,
                 time: timeStr,
                 target: sanitizeExcelCell(targetDisplay),
-                text: sanitizeExcelCell(msg.message_text),
+                text: sanitizeExcelCell(historyText),
                 ack_count: Number(msg.ack_count)
             });
         });

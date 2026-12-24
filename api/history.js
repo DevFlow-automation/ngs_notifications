@@ -45,23 +45,45 @@ async function handleFileProxy(req, res) {
     if (!tgApi || !process.env.BOT_TOKEN) return res.status(500).send('BOT_TOKEN не настроен');
 
     const messageId = parseInt(String(req.query?.message_id || ''), 10);
-    if (!Number.isInteger(messageId) || messageId <= 0) {
-        return res.status(400).send('Некорректный ID сообщения');
+    const historyId = parseInt(String(req.query?.history_id || ''), 10);
+    const hasMessageId = Number.isInteger(messageId) && messageId > 0;
+    const hasHistoryId = Number.isInteger(historyId) && historyId > 0;
+    if (!hasMessageId && !hasHistoryId) {
+        return res.status(400).send('Некорректный ID файла');
     }
 
     try {
         await ensureMessageTables(sql);
-        const rows = await sql`
-            SELECT file_id, file_name, mime_type, message_type
-            FROM parent_messages
-            WHERE id = ${messageId} AND file_id IS NOT NULL
-            LIMIT 1
-        `;
-        if (rows.length === 0) {
+        let record = null;
+        if (hasMessageId) {
+            const rows = await sql`
+                SELECT file_id, file_name, mime_type, message_type
+                FROM parent_messages
+                WHERE id = ${messageId} AND file_id IS NOT NULL
+                LIMIT 1
+            `;
+            record = rows[0] || null;
+        } else {
+            const rows = await sql`
+                SELECT photo_file_id AS file_id
+                FROM history
+                WHERE id = ${historyId} AND photo_file_id IS NOT NULL
+                LIMIT 1
+            `;
+            if (rows[0]) {
+                record = {
+                    file_id: rows[0].file_id,
+                    file_name: `broadcast_${historyId}.jpg`,
+                    mime_type: 'image/jpeg',
+                    message_type: 'photo'
+                };
+            }
+        }
+
+        if (!record) {
             return res.status(404).send('Файл не найден');
         }
 
-        const record = rows[0];
         const tgFile = await tgApi.getFile(record.file_id);
         if (!tgFile?.file_path) {
             return res.status(404).send('Файл недоступен в Telegram');
@@ -84,7 +106,8 @@ async function handleFileProxy(req, res) {
 
         const rawMime = record.mime_type || upstream.headers.get('content-type') || 'application/octet-stream';
         const forceDownload = req.query?.download === '1' || !isSafeInlineMime(rawMime);
-        const fileName = String(record.file_name || `file_${messageId}`).replace(/[\r\n"]/g, '_');
+        const fallbackId = hasMessageId ? messageId : historyId;
+        const fileName = String(record.file_name || `file_${fallbackId}`).replace(/[\r\n"]/g, '_');
         const encodedName = encodeURIComponent(fileName);
 
         res.setHeader('Content-Type', rawMime);
@@ -228,6 +251,7 @@ async function handleInboxGet(req, res, auth) {
                     h.id,
                     h.recipient_id,
                     h.message_text,
+                    h.photo_file_id,
                     h.request_reply,
                     h.timestamp,
                     (SELECT COUNT(*)::int FROM parent_messages pm WHERE pm.history_id = h.id AND pm.direction = 'in') AS replies_count
@@ -318,7 +342,10 @@ async function handleInboxGet(req, res, auth) {
 
         const sortedClasses = [...classSet].sort((a, b) => a.localeCompare(b, 'ru', { numeric: true }));
         const formattedBroadcasts = broadcasts.map(b => {
-            const snippet = String(b.message_text || '').trim();
+            const rawText = String(b.message_text || '').trim();
+            const snippet = rawText
+                ? (b.photo_file_id ? `🖼️ ${rawText}` : rawText)
+                : (b.photo_file_id ? '🖼️ [Изображение]' : 'Рассылка');
             return {
                 id: b.id,
                 snippet: snippet.length > 70 ? `${snippet.slice(0, 70)}…` : snippet,
@@ -533,6 +560,7 @@ export default async function handler(req, res) {
                 m.sender_id, 
                 m.recipient_id, 
                 m.message_text,
+                m.photo_file_id,
                 m.request_reply,
                 m.timestamp,
                 (SELECT COUNT(id) FROM acknowledgments a WHERE a.history_id = m.id) as ack_count,
@@ -603,6 +631,7 @@ export default async function handler(req, res) {
                 sender: senderDisplay,
                 target: targetDisplay,
                 text: msg.message_text,
+                has_photo: Boolean(msg.photo_file_id),
                 time: timeStr,
                 ack_count: Number(msg.ack_count)
             };

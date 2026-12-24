@@ -123,8 +123,9 @@ bot.callbackQuery(/^reply_(\d+)$/, async (ctx) => {
         `;
         await updateBotStatusSingle(sql, userId, 'active').catch(() => {});
 
-        const histRows = await sql`SELECT message_text FROM history WHERE id = ${historyId} LIMIT 1`;
-        const rawSnippet = histRows[0]?.message_text ? String(histRows[0].message_text).trim() : '';
+        const histRows = await sql`SELECT message_text, photo_file_id FROM history WHERE id = ${historyId} LIMIT 1`;
+        const rawText = histRows[0]?.message_text ? String(histRows[0].message_text).trim() : '';
+        const rawSnippet = rawText || (histRows[0]?.photo_file_id ? '[Изображение]' : '');
         const snippet = rawSnippet.length > 140 ? `${rawSnippet.slice(0, 140)}…` : rawSnippet;
 
         await ctx.answerCallbackQuery("Напишите ваш ответ в чат");
@@ -169,18 +170,21 @@ bot.on('message', async (ctx) => {
         let historyId = null;
         const replyTo = msg.reply_to_message;
 
-        if (replyTo?.from?.is_bot && typeof replyTo.text === 'string') {
-            if (replyTo.text.startsWith('✍️ Напишите ваш ответ')) {
+        if (replyTo?.from?.is_bot) {
+            const replyText = typeof replyTo.text === 'string'
+                ? replyTo.text
+                : (typeof replyTo.caption === 'string' ? replyTo.caption : '');
+            if (replyText.startsWith('✍️ Напишите ваш ответ')) {
                 const stateRows = await sql`
                     SELECT history_id FROM parent_reply_state
                     WHERE telegram_id = ${userId}
                     LIMIT 1
                 `;
                 if (stateRows.length > 0) historyId = stateRows[0].history_id;
-            } else {
+            } else if (replyText) {
                 const matchedHist = await sql`
                     SELECT id FROM history
-                    WHERE message_text = ${replyTo.text}
+                    WHERE message_text = ${replyText}
                     ORDER BY id DESC
                     LIMIT 1
                 `;
