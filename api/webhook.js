@@ -166,6 +166,29 @@ bot.on('message', async (ctx) => {
     try {
         await ensureMessageTables(sql);
 
+        const parentRows = await sql`SELECT id FROM parents WHERE telegram_id = ${userId} LIMIT 1`;
+        const isRegisteredParent = parentRows.length > 0;
+        const isAdmin = ADMIN_IDS.includes(userId);
+        const isTeacherOrDeputy = DEPUTY_IDS.includes(userId) || !!TEACHERS[userId];
+
+        // Если классный руководитель или замдиректора (не родитель) написал текст просто в чат боту —
+        // не засоряем «Ответы родителей», а подсказываем открыть WebApp «Панель управления»
+        if (isTeacherOrDeputy && !isRegisteredParent) {
+            const WEBAPP_URL = process.env.WEBAPP_URL;
+            const extra = WEBAPP_URL
+                ? {
+                    reply_markup: {
+                        inline_keyboard: [[{ text: "Панель управления", web_app: { url: WEBAPP_URL } }]]
+                    }
+                }
+                : {};
+            await ctx.reply(
+                "ℹ️ Сообщения, написанные просто в чат с ботом, родителям не отправляются.\n\nЧтобы сделать рассылку, нажмите кнопку «Панель управления» ниже.",
+                extra
+            );
+            return;
+        }
+
         // Определяем, на какую рассылку отвечает родитель (если применимо)
         let historyId = null;
         const replyTo = msg.reply_to_message;
@@ -248,10 +271,6 @@ bot.on('message', async (ctx) => {
             )
         `;
 
-        const parentRows = await sql`SELECT id FROM parents WHERE telegram_id = ${userId} LIMIT 1`;
-        const isRegisteredParent = parentRows.length > 0;
-        const isStaff = ADMIN_IDS.includes(userId) || DEPUTY_IDS.includes(userId) || !!TEACHERS[userId];
-
         if (isRegisteredParent) {
             await updateBotStatusSingle(sql, userId, 'active').catch(() => {});
         }
@@ -259,8 +278,8 @@ bot.on('message', async (ctx) => {
         if (!alreadyConfirmedAlbum) {
             if (isRegisteredParent) {
                 await ctx.reply("✅ Ваше сообщение получено и передано администрации школы.");
-            } else if (isStaff) {
-                await ctx.reply("✅ Сообщение сохранено во вкладке «Ответы» (ваш аккаунт не найден в базе родителей, поэтому отображается как незарегистрированный).");
+            } else if (isAdmin) {
+                await ctx.reply("✅ Тестовое сообщение сохранено во вкладке «Ответы» (ваш аккаунт не в базе родителей).");
             } else {
                 const WEBAPP_URL = process.env.WEBAPP_URL;
                 const extra = WEBAPP_URL

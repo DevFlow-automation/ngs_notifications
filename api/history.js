@@ -378,6 +378,18 @@ async function handleInboxPost(req, res, auth) {
     try {
         await ensureMessageTables(sql);
 
+        if (action === 'delete') {
+            const messageId = parseInt(String(req.body?.message_id || ''), 10);
+            if (!Number.isInteger(messageId) || messageId <= 0) {
+                return res.status(400).json({ status: 'error', message: 'Некорректный ID сообщения' });
+            }
+            await sql`DELETE FROM parent_messages WHERE id = ${messageId}`;
+            const rows = await sql`
+                SELECT COUNT(*)::int AS cnt FROM parent_messages WHERE direction = 'in' AND is_read = FALSE
+            `;
+            return res.status(200).json({ status: 'success', unread_count: Number(rows[0]?.cnt || 0) });
+        }
+
         if (action === 'mark_read') {
             const markAll = Boolean(req.body?.all);
             const messageId = parseInt(String(req.body?.message_id || ''), 10);

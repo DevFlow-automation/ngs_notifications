@@ -896,6 +896,9 @@
                                         <i class="ph ph-check"></i> Прочитано
                                     </button>
                                 ` : ''}
+                                <button type="button" onclick="deleteInboxMessage(${Number(msg.id)})" title="Удалить сообщение" class="inline-flex items-center justify-center p-1.5 rounded-lg bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 ring-1 ring-slate-200 hover:ring-rose-200 transition-colors">
+                                    <i class="ph ph-trash text-sm"></i>
+                                </button>
                                 <button type="button" onclick="openReplyModal(${Number(msg.id)})" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-primary hover:bg-primaryHover text-white text-xs font-semibold shadow-sm shadow-primary/20 transition-all">
                                     <i class="ph-fill ph-arrow-bend-up-left"></i> ${msg.answered ? 'Диалог / Ещё ответить' : 'Ответить'}
                                 </button>
@@ -917,6 +920,25 @@
                 if (data.status === 'success') {
                     const item = (inboxData.messages || []).find(m => m.id === messageId);
                     if (item) item.is_read = true;
+                    inboxData.unread_count = Number(data.unread_count || 0);
+                    updateUnreadBadge(inboxData.unread_count);
+                    renderInbox();
+                }
+            } catch (e) { console.error(e); }
+        }
+
+        async function deleteInboxMessage(messageId) {
+            if (!confirm('Удалить это сообщение из вкладки «Ответы»?')) return;
+            try {
+                const res = await fetch('/api/history', {
+                    method: 'POST',
+                    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({ action: 'delete', message_id: messageId })
+                });
+                const data = await res.json();
+                if (data.status === 'success') {
+                    inboxData.messages = (inboxData.messages || []).filter(m => m.id !== messageId);
+                    inboxData.total_incoming = Math.max(0, Number(inboxData.total_incoming || 0) - 1);
                     inboxData.unread_count = Number(data.unread_count || 0);
                     updateUnreadBadge(inboxData.unread_count);
                     renderInbox();
