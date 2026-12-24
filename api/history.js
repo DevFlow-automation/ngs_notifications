@@ -12,7 +12,10 @@ import {
     CONSENT_FORM_KEY,
     CONSENT_FORM_SUBTITLE,
     CONSENT_FORM_TITLE,
-    ensureConsentTables
+    ensureConsentTables,
+    formatDateTimeExact,
+    formatPickupPersonsText,
+    parsePickupPersonsFromRow
 } from '../lib/consent.js';
 
 const sql = neon(process.env.DATABASE_URL);
@@ -720,6 +723,13 @@ async function handleConsentsGet(req, res, auth) {
                 school_class,
                 restrictions,
                 pickup_persons,
+                pickup_persons_json,
+                consent_confirmed,
+                consent_confirmed_at,
+                consent_text_version,
+                tg_username,
+                tg_full_name,
+                ip_address,
                 created_at,
                 updated_at
             FROM consent_forms
@@ -733,6 +743,7 @@ async function handleConsentsGet(req, res, auth) {
             if (cls) classSet.add(cls);
             const createdMs = new Date(r.created_at).getTime();
             const updatedMs = new Date(r.updated_at).getTime();
+            const pickupList = parsePickupPersonsFromRow(r);
             return {
                 id: r.id,
                 telegram_id: String(r.telegram_id),
@@ -741,7 +752,15 @@ async function handleConsentsGet(req, res, auth) {
                 child_full_name: r.child_full_name || '',
                 school_class: cls,
                 restrictions: r.restrictions || '',
-                pickup_persons: r.pickup_persons || '',
+                pickup_persons: r.pickup_persons || formatPickupPersonsText(pickupList),
+                pickup_persons_list: pickupList,
+                consent_confirmed: Boolean(r.consent_confirmed),
+                consent_confirmed_at: r.consent_confirmed_at || null,
+                consent_confirmed_at_formatted: formatDateTimeExact(r.consent_confirmed_at || r.updated_at),
+                consent_text_version: r.consent_text_version || '',
+                tg_username: r.tg_username || '',
+                tg_full_name: r.tg_full_name || '',
+                ip_address: r.ip_address || '',
                 created_at: r.created_at,
                 updated_at: r.updated_at,
                 created_at_formatted: formatDateTime(r.created_at),

@@ -9,7 +9,13 @@ import {
     formatChildrenText,
     formatDateTime
 } from '../lib/messages.js';
-import { CONSENT_FORM_KEY, ensureConsentTables } from '../lib/consent.js';
+import {
+    CONSENT_FORM_KEY,
+    ensureConsentTables,
+    formatDateTimeExact,
+    formatPickupPersonsText,
+    parsePickupPersonsFromRow
+} from '../lib/consent.js';
 
 const sql = neon(process.env.DATABASE_URL);
 
@@ -147,13 +153,19 @@ function populateRepliesSheet(wsReplies, allMessages, profileMap, filters = {}) 
 function populateConsentsSheet(ws, rows, filters = {}) {
     ws.columns = [
         { header: '№', key: 'num', width: 8 },
+        { header: 'ID согласия', key: 'consent_id', width: 13 },
         { header: 'ФИО родителя', key: 'parent_full_name', width: 32 },
         { header: 'Контактный телефон', key: 'phone', width: 20 },
         { header: 'ФИО ученика', key: 'child_full_name', width: 32 },
         { header: 'Класс', key: 'school_class', width: 10 },
         { header: 'Ограничения (аллергия, физ. нагрузки и др.)', key: 'restrictions', width: 42 },
-        { header: 'Разрешено передавать (Ф.И.О., контакт)', key: 'pickup_persons', width: 42 },
+        { header: 'Разрешено передавать (Ф.И.О. — Контакт)', key: 'pickup_persons', width: 44 },
+        { header: 'Подтверждение (Зимняя школа)', key: 'confirmed', width: 28 },
+        { header: 'Время подтверждения', key: 'confirmed_at', width: 22 },
         { header: 'Telegram ID', key: 'telegram_id', width: 16 },
+        { header: 'Telegram @username', key: 'tg_username', width: 20 },
+        { header: 'IP-адрес', key: 'ip_address', width: 18 },
+        { header: 'Версия соглашения', key: 'version', width: 26 },
         { header: 'Дата заполнения', key: 'created_at', width: 20 },
         { header: 'Обновлено', key: 'updated_at', width: 20 }
     ];
@@ -164,24 +176,33 @@ function populateConsentsSheet(ws, rows, filters = {}) {
 
     let rowNum = 0;
     for (const r of rows) {
+        const pickupList = parsePickupPersonsFromRow(r);
+        const pickupFormatted = formatPickupPersonsText(pickupList) || r.pickup_persons || '';
+
         if (filterClass !== 'all' && String(r.school_class || '').trim() !== filterClass) {
             continue;
         }
         if (filterQuery) {
-            const haystack = `${r.parent_full_name || ''} ${r.phone || ''} ${r.child_full_name || ''} ${r.school_class || ''} ${r.restrictions || ''} ${r.pickup_persons || ''} ${r.telegram_id || ''}`.toLowerCase();
+            const haystack = `${r.parent_full_name || ''} ${r.phone || ''} ${r.child_full_name || ''} ${r.school_class || ''} ${r.restrictions || ''} ${pickupFormatted} ${r.telegram_id || ''} ${r.tg_username || ''}`.toLowerCase();
             if (!haystack.includes(filterQuery)) continue;
         }
 
         rowNum++;
         ws.addRow({
             num: rowNum,
+            consent_id: r.id,
             parent_full_name: sanitizeExcelCell(r.parent_full_name),
             phone: sanitizeExcelCell(r.phone),
             child_full_name: sanitizeExcelCell(r.child_full_name),
             school_class: sanitizeExcelCell(r.school_class),
             restrictions: sanitizeExcelCell(r.restrictions || 'Нет'),
-            pickup_persons: sanitizeExcelCell(r.pickup_persons || 'Не указаны'),
+            pickup_persons: sanitizeExcelCell(pickupFormatted || 'Не указаны'),
+            confirmed: r.consent_confirmed ? 'Подтверждено родителем' : 'Не отмечено',
+            confirmed_at: r.consent_confirmed ? formatDateTimeExact(r.consent_confirmed_at || r.updated_at) : '',
             telegram_id: String(r.telegram_id || ''),
+            tg_username: sanitizeExcelCell(r.tg_username ? `@${r.tg_username}` : ''),
+            ip_address: sanitizeExcelCell(r.ip_address || ''),
+            version: sanitizeExcelCell(r.consent_text_version || ''),
             created_at: formatDateTime(r.created_at),
             updated_at: formatDateTime(r.updated_at)
         });
@@ -215,6 +236,12 @@ export default async function handler(req, res) {
                     school_class,
                     restrictions,
                     pickup_persons,
+                    pickup_persons_json,
+                    consent_confirmed,
+                    consent_confirmed_at,
+                    consent_text_version,
+                    tg_username,
+                    ip_address,
                     created_at,
                     updated_at
                 FROM consent_forms
@@ -435,6 +462,12 @@ export default async function handler(req, res) {
                         school_class,
                         restrictions,
                         pickup_persons,
+                        pickup_persons_json,
+                        consent_confirmed,
+                        consent_confirmed_at,
+                        consent_text_version,
+                        tg_username,
+                        ip_address,
                         created_at,
                         updated_at
                     FROM consent_forms

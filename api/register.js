@@ -8,10 +8,17 @@ import {
 } from '../lib/botStatus.js';
 import { buildParentProfilesMap, formatDateTime } from '../lib/messages.js';
 import {
+    CONSENT_AGREEMENT_TEXT,
     CONSENT_FORM_KEY,
     CONSENT_FORM_SUBTITLE,
     CONSENT_FORM_TITLE,
-    ensureConsentTables
+    CONSENT_TEXT_VERSION,
+    ensureConsentTables,
+    extractClientIp,
+    formatDateTimeExact,
+    formatPickupPersonsText,
+    normalizePickupPersonsList,
+    parsePickupPersonsFromRow
 } from '../lib/consent.js';
 
 const sql = neon(process.env.DATABASE_URL);
@@ -38,6 +45,10 @@ async function handleConsentGet(req, res) {
                     school_class,
                     restrictions,
                     pickup_persons,
+                    pickup_persons_json,
+                    consent_confirmed,
+                    consent_confirmed_at,
+                    consent_text_version,
                     created_at,
                     updated_at
                 FROM consent_forms
@@ -61,7 +72,9 @@ async function handleConsentGet(req, res) {
             form: {
                 key: CONSENT_FORM_KEY,
                 title: CONSENT_FORM_TITLE,
-                subtitle: CONSENT_FORM_SUBTITLE
+                subtitle: CONSENT_FORM_SUBTITLE,
+                agreement_text: CONSENT_AGREEMENT_TEXT,
+                version: CONSENT_TEXT_VERSION
             },
             existing: row
                 ? {
@@ -72,6 +85,10 @@ async function handleConsentGet(req, res) {
                     school_class: row.school_class || '',
                     restrictions: row.restrictions || '',
                     pickup_persons: row.pickup_persons || '',
+                    pickup_persons_list: parsePickupPersonsFromRow(row),
+                    consent_confirmed: Boolean(row.consent_confirmed),
+                    consent_confirmed_at: row.consent_confirmed_at || row.updated_at,
+                    consent_confirmed_at_formatted: formatDateTimeExact(row.consent_confirmed_at || row.updated_at),
                     created_at: row.created_at,
                     updated_at: row.updated_at,
                     created_at_formatted: formatDateTime(row.created_at),
@@ -107,7 +124,20 @@ async function handleConsentPost(req, res) {
     const childName = String(req.body?.child_full_name || '').trim().slice(0, 200);
     const schoolClass = String(req.body?.school_class || '').trim().toUpperCase();
     const restrictions = String(req.body?.restrictions || '').trim().slice(0, 2000);
-    const pickupPersons = String(req.body?.pickup_persons || '').trim().slice(0, 2000);
+    const consentConfirmed = Boolean(req.body?.consent_confirmed);
+
+    let pickupList = [];
+    if (Array.isArray(req.body?.pickup_persons_list)) {
+        const normalized = normalizePickupPersonsList(req.body.pickup_persons_list);
+        if (normalized.error) {
+            return res.status(400).json({ status: 'error', message: normalized.error });
+        }
+        pickupList = normalized.list;
+    } else if (typeof req.body?.pickup_persons === 'string' && req.body.pickup_persons.trim()) {
+        pickupList = parsePickupPersonsFromRow({ pickup_persons: req.body.pickup_persons });
+    }
+    const pickupPersonsText = formatPickupPersonsText(pickupList).slice(0, 2000);
+    const pickupPersonsJsonStr = JSON.stringify(pickupList);
 
     if (!parentName) {
         return res.status(400).json({ status: 'error', message: 'Укажите ФИО родителя' });
@@ -121,6 +151,16 @@ async function handleConsentPost(req, res) {
     if (!VALID_CLASSES.has(schoolClass)) {
         return res.status(400).json({ status: 'error', message: 'Выберите корректный класс из списка' });
     }
+    if (!consentConfirmed) {
+        return res.status(400).json({
+            status: 'error',
+            message: 'Необходимо отметить согласие на участие ребёнка в программе «Зимняя школа» и достоверность данных'
+        });
+    }
+
+    const tgUsername = String(auth.tgUser?.username || '').trim().slice(0, 100);
+    const tgFullName = [auth.tgUser?.first_name, auth.tgUser?.last_name].filter(Boolean).join(' ').trim().slice(0, 200);
+    const ipAddress = extractClientIp(req);
 
     try {
         await ensureConsentTables(sql);
@@ -142,6 +182,13 @@ async function handleConsentPost(req, res) {
                 school_class,
                 restrictions,
                 pickup_persons,
+                pickup_persons_json,
+                consent_confirmed,
+                consent_confirmed_at,
+                consent_text_version,
+                tg_username,
+                tg_full_name,
+                ip_address,
                 created_at,
                 updated_at
             )
@@ -153,7 +200,14 @@ async function handleConsentPost(req, res) {
                 ${childName},
                 ${schoolClass},
                 ${restrictions},
-                ${pickupPersons},
+                ${pickupPersonsText},
+                ${pickupPersonsJsonStr}::jsonb,
+                TRUE,
+                NOW(),
+                ${CONSENT_TEXT_VERSION},
+                ${tgUsername},
+                ${tgFullName},
+                ${ipAddress},
                 NOW(),
                 NOW()
             )
@@ -165,24 +219,39 @@ async function handleConsentPost(req, res) {
                 school_class = EXCLUDED.school_class,
                 restrictions = EXCLUDED.restrictions,
                 pickup_persons = EXCLUDED.pickup_persons,
+                pickup_persons_json = EXCLUDED.pickup_persons_json,
+                consent_confirmed = TRUE,
+                consent_confirmed_at = NOW(),
+                consent_text_version = EXCLUDED.consent_text_version,
+                tg_username = EXCLUDED.tg_username,
+                tg_full_name = EXCLUDED.tg_full_name,
+                ip_address = EXCLUDED.ip_address,
                 updated_at = NOW()
-            RETURNING id, created_at, updated_at
+            RETURNING id, created_at, updated_at, consent_confirmed_at
         `;
 
         const saved = savedRows[0];
+        const confirmedExact = formatDateTimeExact(saved.consent_confirmed_at || saved.updated_at);
 
         try {
-            const actionWord = isUpdate ? 'обновлено' : 'принято';
+            const actionWord = isUpdate ? 'обновлено и подтверждено' : 'принято и подтверждено';
+            const pickupDisplay = pickupList.length > 0
+                ? '\n' + pickupList.map((p, idx) => `   ${idx + 1}. ${p.full_name} (${p.phone})`).join('\n')
+                : ' Не указаны';
             const lines = [
-                `✅ ${CONSENT_FORM_TITLE} (${CONSENT_FORM_SUBTITLE}) ${actionWord}!`,
+                `✅ ${CONSENT_FORM_TITLE} №${saved.id}`,
+                `📅 Программа «Зимняя школа» (${CONSENT_FORM_SUBTITLE}) — ${actionWord}`,
                 '',
                 `👤 Родитель: ${parentName}`,
                 `📞 Телефон: ${phone}`,
                 `🎓 Ученик: ${childName} (${schoolClass})`,
                 `⚠️ Ограничения: ${restrictions || 'Не указаны'}`,
-                `🤝 Разрешено передавать: ${pickupPersons || 'Не указаны'}`,
+                `🤝 Разрешено передавать:${pickupDisplay}`,
                 '',
-                'Если понадобится внести изменения, вы можете открыть форму повторно и перезаписать данные.'
+                `🖊 Электронное подтверждение: Telegram ID ${userId}${tgUsername ? ` (@${tgUsername})` : ''}, ${confirmedExact}`,
+                'Родитель подтвердил достоверность данных и согласие на участие ребёнка в программе «Зимняя школа».',
+                '',
+                'При необходимости вы можете открыть форму повторно и перезаписать данные.'
             ];
             await bot.api.sendMessage(userId, lines.join('\n'));
             await updateBotStatusSingle(sql, userId, 'active').catch(() => {});
@@ -195,7 +264,8 @@ async function handleConsentPost(req, res) {
             updated: isUpdate,
             id: saved.id,
             updated_at: saved.updated_at,
-            updated_at_formatted: formatDateTime(saved.updated_at)
+            updated_at_formatted: formatDateTime(saved.updated_at),
+            confirmed_at_formatted: confirmedExact
         });
     } catch (error) {
         console.error('Ошибка сохранения формы согласия:', error);
