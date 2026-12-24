@@ -400,13 +400,13 @@
     </div>
 
     <!-- МОДАЛЬНОЕ ОКНО РЕДАКТИРОВАНИЯ -->
-    <div id="edit_modal" class="fixed inset-0 bg-slate-900/40 backdrop-blur-sm hidden flex-col justify-center items-center z-50 p-4 opacity-0 transition-opacity duration-300">
-        <div class="bg-white rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden transform scale-95 transition-transform duration-300" id="modal_content">
-            <div class="px-6 py-4 border-b border-slate-100 flex justify-between items-center bg-slate-50">
+    <div id="edit_modal" onclick="if (event.target === this) closeEditModal()" class="fixed inset-0 bg-slate-900/40 backdrop-blur-sm hidden flex-col justify-center items-center z-50 p-4 opacity-0 transition-opacity duration-300">
+        <div class="bg-white rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl overflow-hidden transform scale-95 transition-transform duration-300" id="modal_content">
+            <div class="px-6 py-4 border-b border-slate-100 flex justify-between items-center bg-slate-50 shrink-0">
                 <h3 id="modal_title" class="text-lg font-bold text-slate-900">Редактирование профиля</h3>
                 <button onclick="closeEditModal()" class="text-slate-400 hover:text-slate-600 transition-colors p-1"><i class="ph ph-x text-xl"></i></button>
             </div>
-            <div class="p-6 space-y-4">
+            <div class="p-6 space-y-4 overflow-y-auto">
                 <div id="tg_id_block" class="hidden">
                     <label class="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1.5">Telegram ID</label>
                     <input type="text" id="edit_telegram_id" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-primary/20 outline-none text-sm font-medium">
@@ -455,9 +455,28 @@
                     <input type="text" id="edit_address" class="w-full p-2.5 border border-slate-200 rounded-lg focus:ring-2 focus:ring-primary/20 outline-none text-sm">
                 </div>
             </div>
-            <div class="px-6 py-4 bg-slate-50 border-t border-slate-100 flex justify-end gap-3">
+            <div class="px-6 py-4 bg-slate-50 border-t border-slate-100 flex justify-end gap-3 shrink-0">
                 <button onclick="closeEditModal()" class="px-4 py-2.5 bg-white border border-slate-200 text-slate-700 rounded-xl font-medium hover:bg-slate-50 transition-colors text-sm">Отмена</button>
                 <button onclick="saveParent()" class="px-6 py-2.5 bg-primary text-white rounded-xl font-medium hover:bg-primaryHover shadow-sm shadow-primary/30 transition-all text-sm">Сохранить</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- УНИВЕРСАЛЬНОЕ МОДАЛЬНОЕ ОКНО ПОДТВЕРЖДЕНИЯ / УВЕДОМЛЕНИЯ (вместо системных alert/confirm) -->
+    <div id="dialog_modal" onclick="if (event.target === this) resolveDialogModal(false)" class="fixed inset-0 bg-slate-900/45 backdrop-blur-sm hidden items-center justify-center z-[60] p-4 opacity-0 transition-opacity duration-200">
+        <div id="dialog_modal_card" class="bg-white rounded-2xl w-full max-w-sm shadow-2xl ring-1 ring-slate-900/5 overflow-hidden transform scale-95 transition-transform duration-200">
+            <div class="p-5 flex items-start gap-3.5">
+                <div id="dialog_modal_icon_wrap" class="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                    <i id="dialog_modal_icon" class="ph-fill ph-warning-circle text-xl"></i>
+                </div>
+                <div class="min-w-0 flex-1">
+                    <h3 id="dialog_modal_title" class="text-base font-bold text-slate-900 leading-snug">Подтверждение</h3>
+                    <p id="dialog_modal_message" class="text-sm text-slate-600 mt-1 leading-relaxed break-words"></p>
+                </div>
+            </div>
+            <div class="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
+                <button type="button" id="dialog_modal_cancel" onclick="resolveDialogModal(false)" class="px-4 py-2 bg-white border border-slate-200 text-slate-700 rounded-xl font-medium hover:bg-slate-100 transition-colors text-xs">Отмена</button>
+                <button type="button" id="dialog_modal_confirm" onclick="resolveDialogModal(true)" class="px-4 py-2 bg-primary hover:bg-primaryHover text-white rounded-xl font-semibold shadow-sm transition-all text-xs">Подтвердить</button>
             </div>
         </div>
     </div>
@@ -493,6 +512,90 @@
                 .replace(/"/g, '&quot;')
                 .replace(/'/g, '&#39;');
         }
+
+        let dialogResolve = null;
+
+        function openDialogModal({ title = 'Подтверждение', message = '', confirmText = 'Подтвердить', cancelText = 'Отмена', danger = false, alertOnly = false } = {}) {
+            return new Promise((resolve) => {
+                if (dialogResolve) {
+                    const prev = dialogResolve;
+                    dialogResolve = null;
+                    prev(false);
+                }
+                dialogResolve = resolve;
+
+                const modal = document.getElementById('dialog_modal');
+                const card = document.getElementById('dialog_modal_card');
+                const iconWrap = document.getElementById('dialog_modal_icon_wrap');
+                const icon = document.getElementById('dialog_modal_icon');
+                const titleEl = document.getElementById('dialog_modal_title');
+                const msgEl = document.getElementById('dialog_modal_message');
+                const cancelBtn = document.getElementById('dialog_modal_cancel');
+                const confirmBtn = document.getElementById('dialog_modal_confirm');
+
+                titleEl.textContent = title;
+                msgEl.textContent = message;
+                cancelBtn.textContent = cancelText;
+                confirmBtn.textContent = confirmText;
+                cancelBtn.classList.toggle('hidden', alertOnly);
+
+                if (danger) {
+                    iconWrap.className = 'w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0';
+                    icon.className = 'ph-fill ph-trash text-xl';
+                    confirmBtn.className = 'px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-semibold shadow-sm transition-all text-xs';
+                } else if (alertOnly) {
+                    iconWrap.className = 'w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0';
+                    icon.className = 'ph-fill ph-warning-circle text-xl';
+                    confirmBtn.className = 'px-4 py-2 bg-primary hover:bg-primaryHover text-white rounded-xl font-semibold shadow-sm transition-all text-xs';
+                } else {
+                    iconWrap.className = 'w-10 h-10 rounded-xl bg-indigo-50 text-primary flex items-center justify-center shrink-0';
+                    icon.className = 'ph-fill ph-paper-plane-tilt text-xl';
+                    confirmBtn.className = 'px-4 py-2 bg-primary hover:bg-primaryHover text-white rounded-xl font-semibold shadow-sm transition-all text-xs';
+                }
+
+                modal.classList.remove('hidden');
+                modal.classList.add('flex');
+                requestAnimationFrame(() => {
+                    modal.classList.remove('opacity-0');
+                    card.classList.remove('scale-95');
+                    card.classList.add('scale-100');
+                });
+            });
+        }
+
+        function resolveDialogModal(result) {
+            const modal = document.getElementById('dialog_modal');
+            const card = document.getElementById('dialog_modal_card');
+            modal.classList.add('opacity-0');
+            card.classList.remove('scale-100');
+            card.classList.add('scale-95');
+            const cb = dialogResolve;
+            dialogResolve = null;
+            setTimeout(() => {
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+            }, 200);
+            if (cb) cb(Boolean(result));
+        }
+
+        function uiConfirm(options) {
+            return openDialogModal({ ...options, alertOnly: false });
+        }
+
+        function uiAlert(message, title = 'Внимание') {
+            return openDialogModal({ title, message, confirmText: 'Понятно', alertOnly: true });
+        }
+
+        document.addEventListener('keydown', (event) => {
+            if (event.key !== 'Escape') return;
+            if (dialogResolve) {
+                resolveDialogModal(false);
+            } else if (!document.getElementById('reply_modal').classList.contains('hidden')) {
+                closeReplyModal();
+            } else if (!document.getElementById('edit_modal').classList.contains('hidden')) {
+                closeEditModal();
+            }
+        });
 
         let currentClassData = [];
         let editingParentId = null;
@@ -928,7 +1031,13 @@
         }
 
         async function deleteInboxMessage(messageId) {
-            if (!confirm('Удалить это сообщение из вкладки «Ответы»?')) return;
+            const ok = await uiConfirm({
+                title: 'Удалить сообщение?',
+                message: 'Это сообщение будет удалено из вкладки «Ответы».',
+                confirmText: 'Удалить',
+                danger: true
+            });
+            if (!ok) return;
             try {
                 const res = await fetch('/api/history', {
                     method: 'POST',
@@ -942,8 +1051,13 @@
                     inboxData.unread_count = Number(data.unread_count || 0);
                     updateUnreadBadge(inboxData.unread_count);
                     renderInbox();
+                } else {
+                    await uiAlert(data.message || 'Не удалось удалить сообщение', 'Ошибка');
                 }
-            } catch (e) { console.error(e); }
+            } catch (e) {
+                console.error(e);
+                await uiAlert('Ошибка сети при удалении', 'Ошибка');
+            }
         }
 
         async function markAllInboxRead() {
@@ -1758,9 +1872,13 @@
                     const s = statusStyles[result.student_status];
                     selectElement.className = `w-full px-2 py-1.5 text-xs font-semibold rounded-lg ring-1 outline-none transition-all cursor-pointer hover:opacity-80 ${s.bg} ${s.text} ${s.ring}`;
                 } else {
-                    alert('Ошибка: ' + (result.message || 'Сбой')); selectElement.value = originalStatus;
+                    await uiAlert('Ошибка: ' + (result.message || 'Сбой'), 'Ошибка');
+                    selectElement.value = originalStatus;
                 }
-            } catch (error) { alert('Ошибка сети'); selectElement.value = originalStatus; }
+            } catch (error) {
+                await uiAlert('Ошибка сети', 'Ошибка');
+                selectElement.value = originalStatus;
+            }
         }
 
         function toggleFields() {
@@ -1830,7 +1948,15 @@
             if (text.length > 4096) return showStatus('Текст сообщения не должен превышать 4096 символов!', 'text-rose-500');
 
             const requestReply = userRole === 'admin' && Boolean(document.getElementById('request_reply')?.checked);
-            if (targetType === 'all' && !confirm(hasImage ? 'Отправить пост с изображением ВСЕМ родителям школы?' : 'Отправить ВСЕМ родителям школы?')) return;
+            if (targetType === 'all') {
+                const ok = await uiConfirm({
+                    title: 'Массовая рассылка',
+                    message: hasImage ? 'Отправить пост с изображением ВСЕМ родителям школы?' : 'Отправить оповещение ВСЕМ родителям школы?',
+                    confirmText: 'Отправить всем',
+                    danger: false
+                });
+                if (!ok) return;
+            }
 
             const payload = {
                 target_type: targetType,
@@ -1921,13 +2047,13 @@
                 phone: document.getElementById('edit_phone').value,
                 address: document.getElementById('edit_address').value
             };
-            if (!data.school_class) return alert('Выберите класс!');
+            if (!data.school_class) return uiAlert('Выберите класс!');
 
             try {
                 let url, method;
                 if (isCreatingNew) {
                     data.telegram_id = parseInt(document.getElementById('edit_telegram_id').value);
-                    if (!data.telegram_id) return alert('Введите Telegram ID');
+                    if (!data.telegram_id) return uiAlert('Введите Telegram ID');
                     url = '/api/parents'; method = 'POST';
                 } else {
                     url = `/api/parents/${editingParentId}`; method = 'PUT';
@@ -1936,17 +2062,23 @@
                 const response = await fetch(url, { method, headers: apiHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(data) });
                 const result = await response.json();
                 if (result.status === 'success') { closeEditModal(); loadDb(); } 
-                else alert(result.message || 'Ошибка сохранения');
-            } catch (e) { alert('Ошибка сети'); }
+                else await uiAlert(result.message || 'Ошибка сохранения', 'Ошибка');
+            } catch (e) { await uiAlert('Ошибка сети', 'Ошибка'); }
         }
 
         async function deleteParent(id) {
-            if (!confirm('Удалить профиль? Это действие необратимо.')) return;
+            const ok = await uiConfirm({
+                title: 'Удалить профиль?',
+                message: 'Профиль родителя будет удалён без возможности восстановления.',
+                confirmText: 'Удалить',
+                danger: true
+            });
+            if (!ok) return;
             try {
                 const response = await fetch(`/api/parents/${id}`, { method: 'DELETE', headers: apiHeaders() });
                 const result = await response.json();
-                if (result.status === 'success') loadDb(); else alert(result.message || 'Ошибка удаления');
-            } catch (e) { alert('Ошибка сети'); }
+                if (result.status === 'success') loadDb(); else await uiAlert(result.message || 'Ошибка удаления', 'Ошибка');
+            } catch (e) { await uiAlert('Ошибка сети', 'Ошибка'); }
         }
 
         initApp();
