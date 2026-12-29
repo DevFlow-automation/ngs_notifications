@@ -326,6 +326,9 @@
                         <button type="button" onclick="loadConsents()" class="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold py-2 px-3 rounded-lg shadow-sm ring-1 ring-slate-200 transition-all">
                             <i class="ph ph-arrows-clockwise text-sm"></i> Обновить
                         </button>
+                        <a id="btn_export_consents_docx" href="#" target="_blank" class="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold py-2 px-3.5 rounded-lg shadow-sm transition-all">
+                            <i class="ph ph-file-doc text-sm"></i> Скачать в DOCX
+                        </a>
                         <a id="btn_export_consents" href="#" target="_blank" class="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold py-2 px-3.5 rounded-lg shadow-sm transition-all">
                             <i class="ph ph-file-xls text-sm"></i> Экспорт в Excel
                         </a>
@@ -807,14 +810,25 @@
         }
 
         function updateConsentsExportLink() {
-            const link = document.getElementById('btn_export_consents');
-            if (!link || !exportToken) return;
-            const params = new URLSearchParams({ token: exportToken, scope: 'consents' });
+            if (!exportToken) return;
             const classVal = document.getElementById('consents_class_filter')?.value || 'all';
             const searchVal = (document.getElementById('consents_search')?.value || '').trim();
-            if (classVal && classVal !== 'all') params.set('school_class', classVal);
-            if (searchVal) params.set('q', searchVal);
-            link.href = `/api/export?${params.toString()}`;
+
+            const excelLink = document.getElementById('btn_export_consents');
+            if (excelLink) {
+                const params = new URLSearchParams({ token: exportToken, scope: 'consents' });
+                if (classVal && classVal !== 'all') params.set('school_class', classVal);
+                if (searchVal) params.set('q', searchVal);
+                excelLink.href = `/api/export?${params.toString()}`;
+            }
+
+            const docxLink = document.getElementById('btn_export_consents_docx');
+            if (docxLink) {
+                const params = new URLSearchParams({ token: exportToken, scope: 'consents', format: 'docx' });
+                if (classVal && classVal !== 'all') params.set('school_class', classVal);
+                if (searchVal) params.set('q', searchVal);
+                docxLink.href = `/api/export?${params.toString()}`;
+            }
         }
 
         async function loadConsents() {

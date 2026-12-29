@@ -16,6 +16,7 @@ import {
     formatPickupPersonsText,
     parsePickupPersonsFromRow
 } from '../lib/consent.js';
+import { buildConsentsDocxBuffer } from '../lib/consentDocx.js';
 
 const sql = neon(process.env.DATABASE_URL);
 
@@ -150,6 +151,27 @@ function populateRepliesSheet(wsReplies, allMessages, profileMap, filters = {}) 
     }
 }
 
+function filterConsentRows(rows, filters = {}) {
+    const filterClass = String(filters.school_class || 'all').trim();
+    const filterQuery = String(filters.q || '').trim().toLowerCase();
+
+    const matched = [];
+    for (const r of rows) {
+        const pickupList = parsePickupPersonsFromRow(r);
+        const pickupFormatted = formatPickupPersonsText(pickupList) || r.pickup_persons || '';
+
+        if (filterClass !== 'all' && String(r.school_class || '').trim() !== filterClass) {
+            continue;
+        }
+        if (filterQuery) {
+            const haystack = `${r.parent_full_name || ''} ${r.phone || ''} ${r.child_full_name || ''} ${r.school_class || ''} ${r.restrictions || ''} ${pickupFormatted} ${r.telegram_id || ''} ${r.tg_username || ''}`.toLowerCase();
+            if (!haystack.includes(filterQuery)) continue;
+        }
+        matched.push({ row: r, pickupFormatted });
+    }
+    return matched;
+}
+
 function populateConsentsSheet(ws, rows, filters = {}) {
     ws.columns = [
         { header: '№', key: 'num', width: 8 },
@@ -171,22 +193,10 @@ function populateConsentsSheet(ws, rows, filters = {}) {
     ];
     ws.getRow(1).font = { bold: true };
 
-    const filterClass = String(filters.school_class || 'all').trim();
-    const filterQuery = String(filters.q || '').trim().toLowerCase();
+    const filtered = filterConsentRows(rows, filters);
 
     let rowNum = 0;
-    for (const r of rows) {
-        const pickupList = parsePickupPersonsFromRow(r);
-        const pickupFormatted = formatPickupPersonsText(pickupList) || r.pickup_persons || '';
-
-        if (filterClass !== 'all' && String(r.school_class || '').trim() !== filterClass) {
-            continue;
-        }
-        if (filterQuery) {
-            const haystack = `${r.parent_full_name || ''} ${r.phone || ''} ${r.child_full_name || ''} ${r.school_class || ''} ${r.restrictions || ''} ${pickupFormatted} ${r.telegram_id || ''} ${r.tg_username || ''}`.toLowerCase();
-            if (!haystack.includes(filterQuery)) continue;
-        }
-
+    for (const { row: r, pickupFormatted } of filtered) {
         rowNum++;
         ws.addRow({
             num: rowNum,
@@ -249,20 +259,45 @@ export default async function handler(req, res) {
                 ORDER BY school_class, child_full_name, updated_at DESC
             `;
 
-            const workbook = new exceljs.Workbook();
-            const ws = workbook.addWorksheet('Согласия (21.12-17.01)');
-            populateConsentsSheet(ws, rows, {
+            const format = String(req.query?.format || 'xlsx').trim().toLowerCase();
+            const consentFilters = {
                 school_class: req.query?.school_class,
                 q: req.query?.q
-            });
+            };
+
+            if (format === 'docx') {
+                const filteredRows = filterConsentRows(rows, consentFilters).map(item => item.row);
+                if (filteredRows.length === 0) {
+                    return res.status(404).send('<h1>Нет заполненных согласий для выгрузки по выбранным фильтрам</h1>');
+                }
+
+                const buffer = await buildConsentsDocxBuffer(filteredRows);
+                const filterClass = String(req.query?.school_class || 'all').trim();
+                const safeClassSuffix = filterClass && filterClass !== 'all'
+                    ? `_${filterClass.replace(/[^0-9A-Za-zА-Яа-яЁё_-]/g, '')}`
+                    : '';
+                const utf8Filename = `Согласия_родителей_Зимняя_школа_2026-2027${safeClassSuffix}.docx`;
+                const asciiFilename = 'consents_winter_school_2026-2027.docx';
+
+                res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+                res.setHeader(
+                    'Content-Disposition',
+                    `attachment; filename="${asciiFilename}"; filename*=UTF-8''${encodeURIComponent(utf8Filename)}`
+                );
+                return res.status(200).send(buffer);
+            }
+
+            const workbook = new exceljs.Workbook();
+            const ws = workbook.addWorksheet('Согласия (21.12-17.01)');
+            populateConsentsSheet(ws, rows, consentFilters);
 
             res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
             res.setHeader('Content-Disposition', 'attachment; filename="consent_forms_dec21_jan17.xlsx"');
             const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
             return res.status(200).send(buffer);
         } catch (error) {
-            console.error('Ошибка экспорта согласий Excel:', error);
-            return res.status(500).send('<h1>Ошибка сервера при генерации Excel</h1>');
+            console.error('Ошибка экспорта согласий:', error);
+            return res.status(500).send('<h1>Ошибка сервера при генерации файла согласий</h1>');
         }
     }
 
